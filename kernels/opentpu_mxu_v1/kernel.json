@@ -1,0 +1,25 @@
+{
+  "name": "opentpu_mxu_v1",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "vendor_id": "0x4F545055",
+  "kernel_id": "0x00040100",
+  "enable_ch0": false,
+  "enable_ch1": false,
+  "enable_axis": true,
+  "target_clk_mhz": 200.0,
+  "rtl_files": [
+    "../../third_party/opentpu/otpu_tech_dsp_xilinx7.sv",
+    "compute_kernel_top.v"
+  ],
+  "sim_rtl_files": [
+    "../../third_party/opentpu/otpu_tech_dsp_generic.sv",
+    "compute_kernel_top.v"
+  ],
+  "upstream_source": {
+    "repository": "https://github.com/FeSens/openTPU",
+    "commit": "d84db55712aba0d40811d7762cb052f05d55b7e5",
+    "module": "otpu_pe",
+    "license": "Apache-2.0"
+  }
+}

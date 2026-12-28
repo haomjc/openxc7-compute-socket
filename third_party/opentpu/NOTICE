@@ -1,0 +1,10 @@
+Third-Party Software Notice
+===========================
+This directory contains verbatim RTL primitives vendored from FeSens/openTPU:
+- Repository: https://github.com/FeSens/openTPU
+- Commit SHA: d84db55712aba0d40811d7762cb052f05d55b7e5
+- License: Apache License, Version 2.0 (see LICENSE in this directory)
+
+Vendored files (unmodified upstream copies):
+- otpu_tech_dsp_xilinx7.sv <- rtl/tech/xilinx7/otpu_tech_dsp.sv
+- otpu_tech_dsp_generic.sv <- rtl/tech/generic/otpu_tech_dsp.sv

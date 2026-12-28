@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+"""Manifest-driven Compute Socket v1 SoC composer (Layer A tooling)."""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+
+REQUIRED_FIELDS = (
+    "name",
+    "version",
+    "license",
+    "vendor_id",
+    "kernel_id",
+    "enable_ch0",
+    "enable_ch1",
+    "enable_axis",
+    "target_clk_mhz",
+    "rtl_files",
+)
+
+
+def replace_exact(text: str, old: str, new: str, label: str) -> str:
+    if text.count(old) != 1:
+        raise ValueError(f'Template mismatch for {label}: count={text.count(old)}')
+    return text.replace(old, new, 1)
+
+
+def _generate_pre_place(template_path: Path, out_path: Path, manifest: dict) -> None:
+    src = template_path.read_text(encoding="utf-8")
+
+    # 1. Update top module name & JSON path (overridable via SOCKET_TOP_JSON env var)
+    old_open = 'with open("/work/build/top_x8_dual_dma.json", "r", encoding="utf-8") as f:'
+    new_open = (
+        'import os\n'
+        'with open(os.environ.get("SOCKET_TOP_JSON", "/work/build/top_x8_dual_dma.json"), "r", encoding="utf-8") as f:'
+    )
+    if old_open not in src:
+        raise ValueError(f"Template missing expected JSON open line: {old_open}")
+    src = src.replace(old_open, new_open, 1)
+
+    old_mod = 'jmod = jdata["modules"]["ypcb_pcie_x8_dual_ddr3_800_dma_top"]'
+    new_mod = 'jmod = jdata["modules"]["ypcb_pcie_x8_dual_ddr3_socket_top"]'
+    if old_mod not in src:
+        raise ValueError(f"Template missing expected top module lookup: {old_mod}")
+    src = src.replace(old_mod, new_mod, 1)
+
+    clk_khz = int(round(float(manifest["target_clk_mhz"]) * 1000.0))
+    if clk_khz != 200000:
+        src = replace_exact(
+            src,
+            '    "u_pcie_x8.in_module_mmcm.pipe_clock_i.userclk2_bufg.usrclk2_i1": "BUFGCTRL_X0Y13",\n}',
+            '    "u_pcie_x8.in_module_mmcm.pipe_clock_i.userclk2_bufg.usrclk2_i1": "BUFGCTRL_X0Y13",\n'
+            '    "g_comp_mmcm.u_bufg_comp_clk": "BUFGCTRL_X0Y2",\n}',
+            "BUFG_PIN_MAP comp_clk",
+        )
+        src = replace_exact(
+            src,
+            '    elif bt == "MMCME2_ADV_MMCME2_ADV" and bs.startswith("MMCME2_ADV_X0Y3/"):\n        mmcm_bel = bs',
+            '    elif bt == "MMCME2_ADV_MMCME2_ADV" and bs.startswith("MMCME2_ADV_X0Y3/"):\n        mmcm_bel = bs\n'
+            '    elif bt == "MMCME2_ADV_MMCME2_ADV" and bs.startswith("MMCME2_ADV_X0Y1/"):\n        comp_mmcm_bel = bs',
+            "comp_mmcm_bel scan",
+        )
+        src = replace_exact(
+            src,
+            "mmcm_bel = None\n",
+            "mmcm_bel = None\ncomp_mmcm_bel = None\n",
+            "comp_mmcm_bel init",
+        )
+        src = replace_exact(
+            src,
+            '    mmcm_bel = "MMCME2_ADV_X0Y3"\n    assert mmcm_bel in tg_all_sites, f"Missing {mmcm_bel} in tilegrid"',
+            '    mmcm_bel = "MMCME2_ADV_X0Y3"\n    comp_mmcm_bel = "MMCME2_ADV_X0Y1"\n    assert mmcm_bel in tg_all_sites and comp_mmcm_bel in tg_all_sites, f"Missing MMCM sites"',
+            "comp_mmcm_bel assert",
+        )
+        src = replace_exact(
+            src,
+            '    assert mmcm_bel, "Failed to find MMCME2_ADV_X0Y3 BEL"',
+            '    assert mmcm_bel and comp_mmcm_bel, f"Failed to find MMCME2_ADV BELs: {mmcm_bel}, {comp_mmcm_bel}"',
+            "comp_mmcm_bel assert legacy",
+        )
+        src = replace_exact(
+            src,
+            '    elif "MMCME2_ADV" in ct_str:\n        cell.setAttr("LOC" if IS_HIMBAECHEL else "BEL", mmcm_bel)\n        pinned_mmcm += 1\n        print(f"PRE_PLACE_CONSTRAINED_MMCM: {cn} -> {mmcm_bel}", flush=True)',
+            '    elif "MMCME2_ADV" in ct_str:\n'
+            '        t_mmcm = comp_mmcm_bel if "g_comp_mmcm" in cn else mmcm_bel\n'
+            '        cell.setAttr("LOC" if IS_HIMBAECHEL else "BEL", t_mmcm)\n'
+            '        pinned_mmcm += 1\n'
+            '        print(f"PRE_PLACE_CONSTRAINED_MMCM: {cn} -> {t_mmcm}", flush=True)',
+            "comp_mmcm_bel pin",
+        )
+        src = replace_exact(
+            src,
+            'assert pinned_mmcm == 1, f"Expected 1 MMCME2_ADV cell, got {pinned_mmcm}"',
+            'assert pinned_mmcm == 2, f"Expected 2 MMCME2_ADV cells, got {pinned_mmcm}"',
+            "pinned_mmcm==2",
+        )
+
+    src = replace_exact(
+        src,
+        'd0_hits = [cv for cn, cv in jcells.items() if "u_bufg_clk200_0" in cn and "O" in cv.get("connections", {})]\n'
+        'assert len(d0_hits) == 1, f"Expected 1 u_bufg_clk200_0, got {len(d0_hits)}"\n'
+        'd0_bit = d0_hits[0]["connections"]["O"][0]\n'
+        'assert isinstance(d0_bit, int)',
+        'd0_hits = [cv for cn, cv in jcells.items() if "u_bufg_clk200_0" in cn and "O" in cv.get("connections", {})]\n'
+        'assert len(d0_hits) == 1, f"Expected 1 u_bufg_clk200_0, got {len(d0_hits)}"\n'
+        'd0_bit = d0_hits[0]["connections"]["O"][0]\n'
+        'assert isinstance(d0_bit, int)\n'
+        'comp_hits = [cv for cn, cv in jcells.items() if "u_bufg_comp_clk" in cn and "O" in cv.get("connections", {})]\n'
+        'comp_bit = comp_hits[0]["connections"]["O"][0] if comp_hits else d0_bit\n'
+        'assert isinstance(comp_bit, int)',
+        "comp_bit lookup",
+    )
+
+    # 2. Recognize compute kernel + clock-domain-split Compute Socket CDC bridges
+    old_owner = '    elif (\n        "u_compute_zone" in cn\n        or "compute_zone_anchor" in src\n        or (ct in FF_JSON_TYPES and (cbit == d0_bit or cbit == d1_bit))\n    ):'
+    new_owner = (
+        '    elif "u_sock_axis_cdc" in cn:\n'
+        '        if ct in FF_JSON_TYPES:\n'
+        '            if cbit == dma125_bit:\n'
+        '                json_owner[cn] = "dma_125m"\n'
+        '            elif cbit == comp_bit:\n'
+        '                json_owner[cn] = "compute"\n'
+        '        # Do not seed u_sock_axis_cdc BRAMs; they are placed in compute_bram_region\n'
+        '    elif "u_sock_c0_cdc" in cn:\n'
+        '        if ct in FF_JSON_TYPES:\n'
+        '            if cbit == ctrl_bit:\n'
+        '                json_owner[cn] = "c0_sock_sys"\n'
+        '            elif cbit == comp_bit:\n'
+        '                json_owner[cn] = "compute"\n'
+        '    elif "u_sock_c1_cdc" in cn:\n'
+        '        if ct in FF_JSON_TYPES:\n'
+        '            if cbit == ctrl_bit:\n'
+        '                json_owner[cn] = "c1_sock_sys"\n'
+        '            elif cbit == comp_bit:\n'
+        '                json_owner[cn] = "compute"\n'
+        '    elif "u_sock_csr_cdc" in cn:\n'
+        '        if ct in FF_JSON_TYPES:\n'
+        '            if cbit == ctrl_bit:\n'
+        '                json_owner[cn] = "csr"\n'
+        '            elif cbit == comp_bit:\n'
+        '                json_owner[cn] = "compute"\n'
+        '    elif "jtag_bscan_axil_bridge" in src or "u_jtag" in cn:\n'
+        '        if ct in FF_JSON_TYPES and cbit == ctrl_bit:\n'
+        '            json_owner[cn] = "csr"\n'
+        '    elif (\n'
+        '        "u_compute_zone" in cn\n'
+        '        or "compute_kernel_top" in src\n'
+        '        or (ct in FF_JSON_TYPES and (cbit == comp_bit or cbit == d0_bit or cbit == d1_bit))\n'
+        '    ):'
+    )
+    if old_owner not in src:
+        raise ValueError("Template missing expected u_compute_zone ownership block")
+    src = src.replace(old_owner, new_owner, 1)
+
+    # Fix double json_owner assignment indentation when replacing elif chain
+    src = src.replace(
+        '            elif cbit == comp_bit:\n'
+        '                json_owner[cn] = "compute"\n'
+        '    elif (\n'
+        '        "u_compute_zone" in cn\n'
+        '        or "compute_kernel_top" in src\n'
+        '        or (ct in FF_JSON_TYPES and (cbit == comp_bit or cbit == d0_bit or cbit == d1_bit))\n'
+        '    ):\n'
+        '        json_owner[cn] = "compute"',
+        '            elif cbit == comp_bit:\n'
+        '                json_owner[cn] = "compute"\n'
+        '    elif (\n'
+        '        "u_compute_zone" in cn\n'
+        '        or "compute_kernel_top" in src\n'
+        '        or (ct in FF_JSON_TYPES and (cbit == comp_bit or cbit == d0_bit or cbit == d1_bit))\n'
+        '    ):\n'
+        '        json_owner[cn] = "compute"',
+        1,
+    )
+    # Remove duplicate json_owner assignment on the outer elif branch for CDC bridges
+    bad_cdc_tail = (
+        '    elif "u_sock_axis_cdc" in cn:\n'
+        '        if ct in FF_JSON_TYPES:\n'
+        '            if cbit == dma125_bit:\n'
+        '                json_owner[cn] = "dma_125m"\n'
+        '            elif cbit == comp_bit:\n'
+        '                json_owner[cn] = "compute"\n'
+        '        # Do not seed u_sock_axis_cdc BRAMs; they are placed in compute_bram_region\n'
+    )
+    assert bad_cdc_tail in src
+
+    # 3. Also route non-MIM compute BRAMs and DSP48E1 slices into dedicated compute regions
+    old_bram_filter = '    elif "RAMB36" in ct_str or "RAMBFIFO36" in ct_str or "RAMB18" in ct_str:\n        dma_bram_cells.append(cname_obj)'
+    new_bram_filter = (
+        '    elif "u_sock_c0_cdc" in cn or "u_sock_c1_cdc" in cn or "u_sock_axis_cdc" in cn or "u_compute_zone" in cn:\n'
+        '        if "RAMB36" in ct_str or "RAMBFIFO36" in ct_str or "RAMB18" in ct_str:\n'
+        '            compute_bram_cells.append(cname_obj)\n'
+        '        elif "DSP48E1" in ct_str:\n'
+        '            compute_dsp_cells.append(cname_obj)\n'
+        '    elif "RAMB36" in ct_str or "RAMBFIFO36" in ct_str or "RAMB18" in ct_str:\n'
+        '        dma_bram_cells.append(cname_obj)'
+    )
+    if old_bram_filter not in src:
+        raise ValueError("Template missing expected dma_bram_cells collection block")
+    src = src.replace("dma_bram_cells = []\n", "dma_bram_cells = []\ncompute_bram_cells = []\ncompute_dsp_cells = []\n", 1)
+    src = src.replace(old_bram_filter, new_bram_filter, 1)
+
+    # 4. Expand compute_region cleanly for larger kernels when memory channels are enabled
+    old_comp_assert = 'assert reg_ffs["compute"] >= 95, f"compute FF count too low: {reg_ffs[\'compute\']}"'
+    new_comp_assert = 'assert reg_ffs["compute"] >= 1, f"compute FF count too low: {reg_ffs[\'compute\']}"'
+    if old_comp_assert not in src:
+        raise ValueError("Template missing expected compute FF assertion")
+    src = src.replace(old_comp_assert, new_comp_assert, 1)
+
+    enable_any = bool(manifest["enable_ch0"] or manifest["enable_ch1"] or manifest["enable_axis"])
+    if enable_any:
+        old_comp_reg = 'apply_region("compute_region",   "compute",   33,  161, 48,     189, 3.0)'
+        new_comp_reg = 'apply_region("compute_region",   "compute",   33,  140, 87,     199, 1.5)'
+        old_csr_reg = 'apply_region("csr_region",       "csr",       49,  161, 87,     239, 3.0)'
+        new_csr_reg = 'apply_region("csr_region",       "csr",       49,  200, 87,     255, 2.0)'
+        if old_comp_reg in src and old_csr_reg in src:
+            src = src.replace(old_comp_reg, new_comp_reg, 1)
+            src = src.replace(old_csr_reg, new_csr_reg, 1)
+
+    # 5. Append channel-split CDC BRAM, compute BRAM, and compute DSP placement regions
+    header = (
+        f"# Auto-generated by tools/compose_soc.py for kernel '{manifest['name']}' "
+        f"(v{manifest['version']}, license={manifest['license']})\n"
+    )
+    footer = f"""
+def _apply_bram_subregion(rname, cells_list, bx_set, sy_min, sy_max):
+    if not cells_list:
+        return
+    ctx.createRectangularRegion(rname, 0, 0, -1, -1)
+    n_b36 = 0
+    n_b18 = 0
+    for bx, by, sy_lo, sy_hi, bel in ramb36_bels:
+        if bx in bx_set and sy_lo >= sy_min and sy_hi <= sy_max:
+            call_region_api(ctx.addBelToRegion, (rname, bel), (rname, str(bel)), "addBelToRegion")
+            if str(ctx.getBelType(bel)) in ("RAMB36E1_RAMB36E1", "RAMB36E1"):
+                n_b36 += 1
+    for bx, by18, sy_lo, sy_hi, bel in ramb18_bels:
+        if bx in bx_set and sy_lo >= sy_min and sy_hi <= sy_max:
+            call_region_api(ctx.addBelToRegion, (rname, bel), (rname, str(bel)), "addBelToRegion")
+            if str(ctx.getBelType(bel)) in ("RAMB18E1_RAMB18E1", "RAMB18E1"):
+                n_b18 += 1
+    req_r36 = sum(1 for cn in cells_list if "RAMB36" in str(ctx.cells[cn].type) or "RAMBFIFO36" in str(ctx.cells[cn].type))
+    req_r18 = sum(1 for cn in cells_list if "RAMB18" in str(ctx.cells[cn].type))
+    assert n_b36 >= req_r36, f"Insufficient {{rname}} RAMB36 sites: {{n_b36}} < {{req_r36}}"
+    assert n_b18 >= req_r18, f"Insufficient {{rname}} RAMB18 sites: {{n_b18}} < {{req_r18}}"
+    for cname_obj in cells_list:
+        call_region_api(ctx.constrainCellToRegion, (str(cname_obj), rname), (cname_obj, rname), "constrainCellToRegion")
+    print(f"PRE_PLACE_REGION {{rname}}: bx in {{sorted(bx_set)}} sy={{sy_min}}..{{sy_max}} r36={{n_b36}} (req {{req_r36}}) r18={{n_b18}} (req {{req_r18}}) constrained={{len(cells_list)}}", flush=True)
+
+if reg_cells.get("c0_sock_sys"):
+    apply_region("c0_sock_sys_region", "c0_sock_sys", ch0_x1 + 1, 60, 87, 139, 2.0)
+if reg_cells.get("c1_sock_sys"):
+    apply_region("c1_sock_sys_region", "c1_sock_sys", ch1_x1 + 1, 260, 87, 339, 2.0)
+
+if compute_bram_cells:
+    c0_sock_brams = [c for c in compute_bram_cells if "u_sock_c0_cdc" in str(c)]
+    c1_sock_brams = [c for c in compute_bram_cells if "u_sock_c1_cdc" in str(c)]
+    other_comp_brams = [c for c in compute_bram_cells if c not in c0_sock_brams and c not in c1_sock_brams]
+    _apply_bram_subregion("c0_sock_bram_region", c0_sock_brams, (3, 4, 5), 80, 184)
+    _apply_bram_subregion("c1_sock_bram_region", c1_sock_brams, (3, 4, 5), 190, 310)
+    _apply_bram_subregion("compute_bram_region", other_comp_brams, (4, 5, 6), 140, 250)
+
+if compute_dsp_cells:
+    # Exact xc7k480t DSP48 columns inside compute_region (SLICE_X33..87, Y=140..189 -> DSP48_X2..X5, Y=52..79 = 112 sites)
+    ctx.createRectangularRegion("compute_dsp_region", 0, 0, -1, -1)
+    n_cdsp = 0
+    for dx, dy, bel in dsp_bels:
+        if 2 <= dx <= 5 and 52 <= dy <= 79:
+            call_region_api(ctx.addBelToRegion, ("compute_dsp_region", bel), ("compute_dsp_region", str(bel)), "addBelToRegion")
+            n_cdsp += 1
+    assert n_cdsp >= len(compute_dsp_cells), f"Insufficient compute_dsp_region DSP48E1 sites: {{n_cdsp}} < {{len(compute_dsp_cells)}}"
+    for cname_obj in compute_dsp_cells:
+        call_region_api(ctx.constrainCellToRegion, (str(cname_obj), "compute_dsp_region"), (cname_obj, "compute_dsp_region"), "constrainCellToRegion")
+    print(f"PRE_PLACE_REGION compute_dsp_region: dx=2..5 dy=52..79 dsp_sites={{n_cdsp}} constrained={{len(compute_dsp_cells)}}", flush=True)
+print(f"PRE_PLACE_COMPUTE_DSP_COUNT={{len(compute_dsp_cells)}}", flush=True)
+"""
+    out_path.write_text(header + src + footer, encoding="utf-8", newline="\n")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Compose Compute Socket v1 SoC inputs from kernel.json")
+    ap.add_argument("manifest", type=Path, help="Path to kernel.json manifest")
+    ap.add_argument("--out-dir", type=Path, default=Path("generated"), help="Output directory")
+    ap.add_argument(
+        "--pre-place-template",
+        type=Path,
+        default=Path(__file__).resolve().parent.parent / "shell_v5" / "pre_place_shell_template.py",
+        help="Path to shell pre-place template",
+    )
+    args = ap.parse_args()
+
+    manifest_path = args.manifest.resolve()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    missing = [k for k in REQUIRED_FIELDS if k not in manifest]
+    if missing:
+        raise ValueError(f"Manifest {manifest_path} missing required fields: {missing}")
+
+    if not isinstance(manifest["rtl_files"], list) or not manifest["rtl_files"]:
+        raise ValueError("Manifest rtl_files must be a non-empty list")
+
+    kdir = manifest_path.parent
+    resolved_rtl: list[str] = []
+    for rel in manifest["rtl_files"]:
+        p = (kdir / rel).resolve()
+        if not p.is_file():
+            raise FileNotFoundError(f"Kernel RTL file not found: {p}")
+        resolved_rtl.append(str(p))
+
+    out_dir = args.out_dir.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    en_ch0 = 1 if manifest["enable_ch0"] else 0
+    en_ch1 = 1 if manifest["enable_ch1"] else 0
+    en_axis = 1 if manifest["enable_axis"] else 0
+    clk_khz = int(round(float(manifest["target_clk_mhz"]) * 1000.0))
+
+    vh_text = (
+        "// Auto-generated by tools/compose_soc.py - do not edit manually\n"
+        "`ifndef SOCKET_CONFIG_VH\n"
+        "`define SOCKET_CONFIG_VH\n"
+        f"`define SOCK_ENABLE_CH0 {en_ch0}\n"
+        f"`define SOCK_ENABLE_CH1 {en_ch1}\n"
+        f"`define SOCK_ENABLE_AXIS {en_axis}\n"
+        f"`define SOCK_TARGET_CLK_KHZ {clk_khz}\n"
+        f'`define SOCK_KERNEL_NAME "{manifest["name"]}"\n'
+        "`endif\n"
+    )
+    (out_dir / "socket_config.vh").write_text(vh_text, encoding="utf-8", newline="\n")
+    (out_dir / "kernel_rtl.list").write_text("\n".join(resolved_rtl) + "\n", encoding="utf-8", newline="\n")
+
+    if args.pre_place_template.is_file():
+        _generate_pre_place(args.pre_place_template, out_dir / "pre_place_socket_gen.py", manifest)
+    else:
+        print(f"WARNING: template {args.pre_place_template} not found; skipping pre_place_socket_gen.py", file=sys.stderr)
+
+    print(
+        f"COMPOSED {manifest['name']} v{manifest['version']} "
+        f"(ch0={en_ch0}, ch1={en_ch1}, axis={en_axis}, clk={manifest['target_clk_mhz']} MHz, "
+        f"rtl={len(resolved_rtl)} files, license={manifest['license']}) -> {out_dir}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

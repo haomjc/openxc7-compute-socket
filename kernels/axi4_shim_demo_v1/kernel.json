@@ -1,0 +1,16 @@
+{
+  "name": "axi4_shim_demo_v1",
+  "version": "1.0.0",
+  "license": "MIT",
+  "vendor_id": "0x4F50454E",
+  "kernel_id": "0x00020001",
+  "enable_ch0": true,
+  "enable_ch1": false,
+  "enable_axis": false,
+  "target_clk_mhz": 200.0,
+  "rtl_files": [
+    "axi4_to_native512_shim.v",
+    "compute_kernel_top.v"
+  ],
+  "description": "Tier-1 AXI4-128 copy/XOR/checksum kernel plugged into Compute Socket v1 via axi4_to_native512_shim."
+}

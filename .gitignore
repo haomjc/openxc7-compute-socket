@@ -1,0 +1,28 @@
+# External fetched IP (non-bundled licenses)
+third_party/external/
+
+# Build, synthesis, PnR, simulation, and generated artifacts
+generated/
+build_audit/
+build_pnr/
+build_*/
+chipdb/
+*.vvp
+*.vcd
+*.fst
+*.bit
+*.bin
+*.frm
+*.frames
+*.fasm
+*.log
+*.rpt
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# OS / editor scratch
+.DS_Store
+Thumbs.db

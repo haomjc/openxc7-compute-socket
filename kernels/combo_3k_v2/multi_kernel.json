@@ -1,0 +1,63 @@
+{
+  "name": "combo_3k_v2",
+  "version": "2.0.0",
+  "license": "MIT AND Apache-2.0",
+  "target_clk_mhz": 200.0,
+  "description": "Compute Socket v2 3-kernel concurrent combo: vec_mac_512_v1 (48 DSP) + stream_xform_256_v1 (16 DSP) + opentpu_mxu_v1 (32 DSP).",
+  "slots": [
+    {
+      "slot_idx": 0,
+      "manifest": "../vec_mac_512_v1/kernel.json",
+      "dsp_hint": 48,
+      "floorplan": {
+        "x0": 33,
+        "y0": 140,
+        "x1": 63,
+        "y1": 199,
+        "min_factor": 1.1
+      },
+      "dsp_region": {
+        "dx0": 2,
+        "dy0": 52,
+        "dx1": 3,
+        "dy1": 79
+      }
+    },
+    {
+      "slot_idx": 1,
+      "manifest": "../stream_xform_256_v1/kernel.json",
+      "dsp_hint": 16,
+      "floorplan": {
+        "x0": 88,
+        "y0": 85,
+        "x1": 113,
+        "y1": 174,
+        "min_factor": 1.5
+      },
+      "dsp_region": {
+        "dx0": 6,
+        "dy0": 42,
+        "dx1": 7,
+        "dy1": 69
+      }
+    },
+    {
+      "slot_idx": 2,
+      "manifest": "../opentpu_mxu_v1/kernel.json",
+      "dsp_hint": 32,
+      "floorplan": {
+        "x0": 114,
+        "y0": 105,
+        "x1": 147,
+        "y1": 164,
+        "min_factor": 1.5
+      },
+      "dsp_region": {
+        "dx0": 8,
+        "dy0": 42,
+        "dx1": 9,
+        "dy1": 65
+      }
+    }
+  ]
+}

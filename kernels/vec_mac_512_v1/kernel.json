@@ -1,0 +1,15 @@
+{
+  "name": "vec_mac_512_v1",
+  "version": "1.0.0",
+  "license": "MIT",
+  "vendor_id": "0x4F50454E",
+  "kernel_id": "0x00010100",
+  "enable_ch0": true,
+  "enable_ch1": true,
+  "enable_axis": false,
+  "target_clk_mhz": 200.0,
+  "rtl_files": [
+    "compute_kernel_top.v"
+  ],
+  "description": "Dual-channel native 512-bit ECC DDR3 pipelined int16 vector MAC + 64-bit dot product kernel (48 DSP48E1)."
+}

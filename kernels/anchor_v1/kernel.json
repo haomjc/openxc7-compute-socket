@@ -1,0 +1,15 @@
+{
+  "name": "anchor_v1",
+  "version": "1.0.0",
+  "license": "MIT",
+  "vendor_id": "0x4F50454E",
+  "kernel_id": "0x00000001",
+  "enable_ch0": false,
+  "enable_ch1": false,
+  "enable_axis": false,
+  "target_clk_mhz": 200.0,
+  "rtl_files": [
+    "compute_kernel_top.v"
+  ],
+  "description": "Minimal Compute Socket v1 discovery/selftest anchor (0 BRAM, 0 DSP48E1)."
+}
