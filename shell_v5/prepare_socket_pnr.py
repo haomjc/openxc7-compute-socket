@@ -99,7 +99,7 @@ def main() -> int:
     n_r36 = ct.get("RAMB36E1", 0)
     n_r18 = ct.get("RAMB18E1", 0)
     n_r32m = ct.get("RAM32M", 0)
-    assert n_r36 >= 52, f"Expected >= 52 RAMB36E1, got {n_r36}"
+    assert n_r36 >= 54, f"Expected >= 54 RAMB36E1, got {n_r36}"
     assert n_r18 >= 8, f"Expected >= 8 RAMB18E1, got {n_r18}"
     bad_r32m = [
         cn for cn, cv in cells.items()
@@ -214,8 +214,8 @@ def main() -> int:
                 assert rm == "TDP", f"Unexpected PCIE RAM_MODE on {cn}: {rm}"
             else:
                 raise AssertionError(f"Unexpected BRAM cell {cn} ({ct_i})")
-    assert n_r36 == 52 + comp_r36 and n_r18 == 8 + comp_r18
-    print(f"  BRAM audit      : shell(52 R36 + 8 R18) + compute/cdc({comp_r36} R36 + {comp_r18} R18)")
+    assert n_r36 == 54 + comp_r36 and n_r18 == 8 + comp_r18
+    print(f"  BRAM audit      : shell(54 R36 + 8 R18) + compute/cdc({comp_r36} R36 + {comp_r18} R18)")
 
     # Exact Boolean cofactor / deduplication pass for mapped Xilinx LUT1..LUT6
     fixed_luts = 0

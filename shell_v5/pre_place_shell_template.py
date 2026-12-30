@@ -272,7 +272,7 @@ assert pinned_bufg == len(BUFG_PIN_MAP), f"Expected {len(BUFG_PIN_MAP)} CMT BUFG
 assert pinned_gtx_common == len(GTX_COMMON_PIN_MAP), f"Expected {len(GTX_COMMON_PIN_MAP)} GTXE2_COMMON cells pinned, got {pinned_gtx_common}"
 bram_cells.sort(key=lambda item: item[0])
 assert len(bram_cells) == 8, f"Expected 8 pcie_brams_tx/rx RAMB36E1 cells, got {len(bram_cells)}: {[c[0] for c in bram_cells]}"
-assert len(dma_bram_cells) == 52, f"Expected 52 non-MIM BRAM cells (44 RAMB36 + 8 RAMB18), got {len(dma_bram_cells)}"
+assert len(dma_bram_cells) == 54, f"Expected 54 non-MIM BRAM cells (46 RAMB36 + 8 RAMB18), got {len(dma_bram_cells)}"
 
 for (cn, cell), ts in zip(bram_cells, target_sites):
     bel_str = site_to_bel[ts]
@@ -807,7 +807,7 @@ apply_region("ch1_region",       "ch1",       0,   260, ch1_x1, 379, ch_min_fact
 apply_region("smbus_region",     "smbus",     0,   190, 32,     239, 3.0)
 apply_region("compute_region",   "compute",   33,  161, 48,     189, 3.0)
 apply_region("csr_region",       "csr",       49,  161, 87,     239, 3.0)
-apply_region("dma_sys_region",   "dma_sys",   88,  175, 113,    309, 2.4)
+apply_region("dma_sys_region",   "dma_sys",   88,  175, 113,    260, 2.4)
 apply_region("dma_125m_region",  "dma_125m",  114, 165, 147,    275, 2.2)
 # Strictly LEFT of PCIE_BOT (SLICE_X148..169, Y=186..243 = 1276 SLICEs = 24.7% FF, zero cap risk, 58 rows tall)
 apply_region("pcie_user_region", "pcie_user", 148, 186, 169,    243, 2.5)
@@ -821,12 +821,12 @@ apply_region("pipe_region",      "pipe",      170, 200, 189,    290, 3.0)
 #  - bridge_uclk_bram_region: 4 rx_bridge + 4 tx_bridge RAMB36E1 on bx in (9,10), sy=185..244 (excl. pinned MIM sites)
 ch0_bram_cells = [c for c in dma_bram_cells if "u_ddr3_ch0_wrap" in str(c)]
 ch1_bram_cells = [c for c in dma_bram_cells if "u_ddr3_ch1_wrap" in str(c)]
-dma_cdc_bram_cells = [c for c in dma_bram_cells if "u_h2c_fifo" in str(c) or "u_c2h_fifo" in str(c)]
+dma_cdc_bram_cells = [c for c in dma_bram_cells if "u_h2c_fifo" in str(c) or "u_c2h_fifo" in str(c) or "g_desc_bram" in str(c)]
 dma_125m_bram_cells = [c for c in dma_bram_cells if "g_lb_bram" in str(c) or "g_rb_bank" in str(c)]
 bridge_uclk_bram_cells = [c for c in dma_bram_cells if "g_rx_slice" in str(c) or "g_tx_slice" in str(c)]
 assert len(ch0_bram_cells) == 8, f"Expected 8 CH0 rdf BRAMs, got {len(ch0_bram_cells)}"
 assert len(ch1_bram_cells) == 8, f"Expected 8 CH1 rdf BRAMs, got {len(ch1_bram_cells)}"
-assert len(dma_cdc_bram_cells) == 16, f"Expected 16 CDC FIFO DMA BRAMs, got {len(dma_cdc_bram_cells)}"
+assert len(dma_cdc_bram_cells) == 18, f"Expected 18 CDC+DMAQ BRAMs, got {len(dma_cdc_bram_cells)}"
 assert len(dma_125m_bram_cells) == 12, f"Expected 12 125MHz DMA BRAMs (4 lb + 8 rb), got {len(dma_125m_bram_cells)}"
 assert len(bridge_uclk_bram_cells) == 8, f"Expected 8 250MHz bridge BRAMs (4 rx + 4 tx), got {len(bridge_uclk_bram_cells)}"
 

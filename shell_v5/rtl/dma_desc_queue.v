@@ -1,12 +1,13 @@
 `default_nettype none
 `timescale 1ns / 1ps
 
-// 32-Entry Pure-FF Hardware DMA Descriptor Queue + Optional MSI Interrupt CDC
+// 32-Entry Block-RAM Hardware DMA Descriptor Queue + Optional MSI Interrupt CDC
 // License: MIT
 //
 // Features:
 //   - 100% backward compatible with legacy single-shot 0x340..0x354 DMA launches.
-//   - Pure-FF circular queue (zero RAM32M, zero SRL) in controller_clk (sys_clk).
+//   - Backed by 2x RAMB36E1 SDP (64-bit x 256 each, DOA_REG=0, DOB_REG=0,
+//     zero RAM32M, zero SRL) in controller_clk (sys_clk) for minimal SLICE cost.
 //   - Stages up to 32 descriptors (DDR3 H2C/C2H and AXIS-256 stream bypass mixed)
 //     and dispatches them back-to-back with zero host BAR0 round-trips between ops.
 //   - Optional MSI toggle CDC (sys_clk -> 250 MHz pcie_user_clk) strictly silent
@@ -153,23 +154,17 @@ module dma_desc_queue #(
     output wire        o_cfg_interrupt,
     output wire [7:0]  o_cfg_interrupt_di
 );
-    localparam [1:0] ST_IDLE        = 2'd0;
-    localparam [1:0] ST_LAUNCH      = 2'd1;
-    localparam [1:0] ST_WAIT_ACCEPT = 2'd2;
-    localparam [1:0] ST_WAIT_DONE   = 2'd3;
-
-    // Explicit pure-FF storage (no RAM32M / SRL inference)
-    reg [6:0]  q_flags [0:DEPTH-1];
-    reg [31:0] q_hlo   [0:DEPTH-1];
-    reg [31:0] q_hhi   [0:DEPTH-1];
-    reg [24:0] q_ddr   [0:DEPTH-1];
-    reg [23:0] q_len   [0:DEPTH-1];
+    localparam [2:0] ST_IDLE        = 3'd0;
+    localparam [2:0] ST_FETCH       = 3'd1;
+    localparam [2:0] ST_LAUNCH      = 3'd2;
+    localparam [2:0] ST_WAIT_ACCEPT = 3'd3;
+    localparam [2:0] ST_WAIT_DONE   = 3'd4;
 
     reg [PTR_W-1:0] head_q = {PTR_W{1'b0}};
     reg [PTR_W-1:0] tail_q = {PTR_W{1'b0}};
     reg [PTR_W:0]   cnt_q  = {(PTR_W+1){1'b0}};
 
-    reg [1:0] state_q           = ST_IDLE;
+    reg [2:0] state_q           = ST_IDLE;
     reg       active_from_q     = 1'b0;
     reg       run_en_q          = 1'b1;
     reg       stop_on_err_q     = 1'b1;
@@ -225,7 +220,35 @@ module dma_desc_queue #(
 
     reg do_push;
     reg do_pop;
-    integer idx;
+
+    // 2x RAMB36E1 SDP descriptor storage (64b x 256 each; DOA_REG=0, DOB_REG=0; 0 RAM32M / 0 SRL)
+    // Note: do_push && do_pop only occurs when 0 < cnt_q < DEPTH, so tail_q != head_q strictly holds.
+    wire [127:0] desc_wdata = {
+        8'd0,
+        i_q_push_flags,      // [119:113] 7 bits
+        i_leg_host_addr_lo,  // [112:81]  32 bits
+        i_leg_host_addr_hi,  // [80:49]   32 bits
+        i_leg_ddr_addr,      // [48:24]   25 bits
+        i_leg_len_bytes      // [23:0]    24 bits
+    };
+    wire [7:0]   bram_waddr = {{(8-PTR_W){1'b0}}, tail_q};
+    wire [7:0]   bram_raddr = {{(8-PTR_W){1'b0}}, head_q};
+    wire [127:0] desc_rdata;
+
+    genvar gb;
+    generate
+        for (gb = 0; gb < 2; gb = gb + 1) begin : g_desc_bram
+            (* ram_style = "block" *) reg [63:0] mem [0:255];
+            reg [63:0] dout_q;
+            always @(posedge sys_clk) begin
+                if (do_push)
+                    mem[bram_waddr] <= desc_wdata[64*gb +: 64];
+                if (do_pop)
+                    dout_q <= mem[bram_raddr];
+            end
+            assign desc_rdata[64*gb +: 64] = dout_q;
+        end
+    endgenerate
 
     always @(*) begin
         do_push = i_q_push_stb && !q_full && !do_abort;
@@ -237,13 +260,6 @@ module dma_desc_queue #(
 
     always @(posedge sys_clk) begin
         if (!sys_rst_n) begin
-            for (idx = 0; idx < DEPTH; idx = idx + 1) begin
-                q_flags[idx] <= 7'd0;
-                q_hlo[idx]   <= 32'd0;
-                q_hhi[idx]   <= 32'd0;
-                q_ddr[idx]   <= 25'd0;
-                q_len[idx]   <= 24'd0;
-            end
             head_q                  <= {PTR_W{1'b0}};
             tail_q                  <= {PTR_W{1'b0}};
             cnt_q                   <= {(PTR_W+1){1'b0}};
@@ -312,12 +328,7 @@ module dma_desc_queue #(
                 if (q_full) begin
                     overflow_sticky_q <= 1'b1;
                 end else begin
-                    q_flags[tail_q] <= i_q_push_flags;
-                    q_hlo[tail_q]   <= i_leg_host_addr_lo;
-                    q_hhi[tail_q]   <= i_leg_host_addr_hi;
-                    q_ddr[tail_q]   <= i_leg_ddr_addr;
-                    q_len[tail_q]   <= i_leg_len_bytes;
-                    tail_q          <= (tail_q == (DEPTH[PTR_W-1:0] - 1'b1)) ? {PTR_W{1'b0}} : (tail_q + 1'b1);
+                    tail_q <= (tail_q == (DEPTH[PTR_W-1:0] - 1'b1)) ? {PTR_W{1'b0}} : (tail_q + 1'b1);
                 end
             end
 
@@ -336,19 +347,8 @@ module dma_desc_queue #(
             case (state_q)
                 ST_IDLE: begin
                     if (do_pop) begin
-                        o_dma_cmd_start         <= 1'b1;
-                        o_dma_cmd_dir           <= q_flags[head_q][0];
-                        o_dma_cmd_loopback      <= q_flags[head_q][1];
-                        o_dma_cmd_ch_sel        <= q_flags[head_q][3:2];
-                        o_dma_cmd_split_cpld    <= q_flags[head_q][4];
-                        o_dma_cmd_wire_only     <= q_flags[head_q][5];
-                        o_dma_cmd_stream_bypass <= q_flags[head_q][6];
-                        o_dma_host_addr_lo      <= q_hlo[head_q];
-                        o_dma_host_addr_hi      <= q_hhi[head_q];
-                        o_dma_ddr_addr          <= q_ddr[head_q];
-                        o_dma_len_bytes         <= q_len[head_q];
-                        active_from_q           <= 1'b1;
-                        state_q                 <= ST_LAUNCH;
+                        active_from_q <= 1'b1;
+                        state_q       <= ST_FETCH;
                     end else if (i_leg_start && q_empty && !i_dma_busy && !do_abort) begin
                         o_dma_cmd_start         <= 1'b1;
                         o_dma_cmd_dir           <= i_leg_dir;
@@ -362,6 +362,23 @@ module dma_desc_queue #(
                         o_dma_ddr_addr          <= i_leg_ddr_addr;
                         o_dma_len_bytes         <= i_leg_len_bytes;
                         active_from_q           <= 1'b0;
+                        state_q                 <= ST_LAUNCH;
+                    end
+                end
+
+                ST_FETCH: begin
+                    if (!do_abort) begin
+                        o_dma_cmd_start         <= 1'b1;
+                        o_dma_cmd_dir           <= desc_rdata[113];
+                        o_dma_cmd_loopback      <= desc_rdata[114];
+                        o_dma_cmd_ch_sel        <= desc_rdata[116:115];
+                        o_dma_cmd_split_cpld    <= desc_rdata[117];
+                        o_dma_cmd_wire_only     <= desc_rdata[118];
+                        o_dma_cmd_stream_bypass <= desc_rdata[119];
+                        o_dma_host_addr_lo      <= desc_rdata[112:81];
+                        o_dma_host_addr_hi      <= desc_rdata[80:49];
+                        o_dma_ddr_addr          <= desc_rdata[48:24];
+                        o_dma_len_bytes         <= desc_rdata[23:0];
                         state_q                 <= ST_LAUNCH;
                     end
                 end
