@@ -700,7 +700,7 @@ module ypcb_pcie_x8_dual_ddr3_socket_top #(
     wire [127:0] c1_t_dma_rd_data;
 
     dma_desc_queue #(.DEPTH(32), .PTR_W(5)) u_dmaq (
-        .sys_clk                   (sys_clk),
+        .sys_clk                   (controller_clk),
         .sys_rst_n                 (sys_rst_n),
         .i_leg_start               (leg_dma_start),
         .i_leg_dir                 (leg_dma_dir),
