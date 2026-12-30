@@ -384,8 +384,10 @@ for cn, cv in jcells.items():
     elif (
         "u_dma" in cn
         or "pcie_7s_bm_dma_128" in src
+        or "dma_desc_queue" in src
         or any(
             n.startswith("u_dma.")
+            or n.startswith("u_dmaq.")
             or n in (
                 "dma_busy",
                 "dma_done_sticky",
@@ -404,6 +406,8 @@ for cn, cv in jcells.items():
                 json_owner[cn] = "dma_125m"
             elif cbit == ctrl_bit:
                 json_owner[cn] = "dma_sys"
+            elif cbit == uclk_bit:
+                json_owner[cn] = "pcie_user"
         # Do NOT seed u_dma BRAMs so CDC async FIFO BRAMs float cleanly between dma_sys and dma_125m
     elif "u_pcie_csr" in cn or "axis128_pcie_to_csr" in src or any(n.startswith("u_pcie_csr.") for n in q_names):
         if ct in FF_JSON_TYPES:
