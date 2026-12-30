@@ -209,10 +209,86 @@ def _generate_pre_place(template_path: Path, out_path: Path, manifest: dict) -> 
         raise ValueError("Template missing expected compute FF assertion")
     src = src.replace(old_comp_assert, new_comp_assert, 1)
 
+    fp_cfg = manifest.get("floorplan")
+    bram_cfg = manifest.get("bram_region")
+    bram_bx = tuple(int(v) for v in bram_cfg["bx"]) if bram_cfg else (4, 5, 6)
+    bram_sy0 = int(bram_cfg["sy0"]) if bram_cfg else 140
+    bram_sy1 = int(bram_cfg["sy1"]) if bram_cfg else 250
+
+    dsp_cfg = manifest.get("dsp_region")
+    dsp_dx0 = int(dsp_cfg["dx0"]) if dsp_cfg else 2
+    dsp_dy0 = int(dsp_cfg["dy0"]) if dsp_cfg else 52
+    dsp_dx1 = int(dsp_cfg["dx1"]) if dsp_cfg else 5
+    dsp_dy1 = int(dsp_cfg["dy1"]) if dsp_cfg else 79
+
+    dsp_pin_cfg = manifest.get("dsp_pin_grid")
+    if dsp_pin_cfg:
+        _pin_cols = int(dsp_pin_cfg["cols"])
+        _pin_chain = int(dsp_pin_cfg["chain_len"])
+        _pin_dx_list = [int(v) for v in dsp_pin_cfg["dx_list"]]
+        _pin_dy_bases = [int(v) for v in dsp_pin_cfg["dy_bases"]]
+        _pin_col_re = str(dsp_pin_cfg.get("col_re", r"g_col\[(\d+)\]\.g_pe\[(\d+)\]"))
+        if _pin_cols <= 0 or _pin_chain <= 0 or not _pin_dx_list or not _pin_dy_bases:
+            raise ValueError(f"Invalid dsp_pin_grid configuration: {dsp_pin_cfg}")
+        if len(_pin_dx_list) * len(_pin_dy_bases) < _pin_cols:
+            raise ValueError(
+                f"dsp_pin_grid capacity {len(_pin_dx_list) * len(_pin_dy_bases)} < cols {_pin_cols}"
+            )
+        dsp_section = f"""
+if compute_dsp_cells:
+    _dsp_xy_set = {{(dx, dy) for dx, dy, _ in dsp_bels}}
+    _dsp_xy_to_bel = {{(dx, dy): bel for dx, dy, bel in dsp_bels}}
+    _pin_dx_list = {_pin_dx_list!r}
+    _pin_dy_bases = {_pin_dy_bases!r}
+    _pin_cols = {_pin_cols}
+    _pin_chain = {_pin_chain}
+    _pin_re = re.compile({_pin_col_re!r})
+    pinned_dsps = 0
+    for cname_obj in compute_dsp_cells:
+        _m = _pin_re.search(str(cname_obj))
+        assert _m, f"dsp_pin_grid regex failed to match DSP cell: {{cname_obj}}"
+        gc, gk = int(_m.group(1)), int(_m.group(2))
+        assert 0 <= gc < _pin_cols and 0 <= gk < _pin_chain, f"DSP index out of range for {{cname_obj}}: gc={{gc}}, gk={{gk}}"
+        dx = _pin_dx_list[gc % len(_pin_dx_list)]
+        dy = _pin_dy_bases[gc // len(_pin_dx_list)] + gk
+        assert (dx, dy) in _dsp_xy_set, f"Pinned DSP site missing from device: DSP48_X{{dx}}Y{{dy}} for {{cname_obj}}"
+        if IS_HIMBAECHEL:
+            ctx.cells[cname_obj].setAttr("LOC", f"DSP48_X{{dx}}Y{{dy}}")
+        else:
+            ctx.cells[cname_obj].setAttr("BEL", str(_dsp_xy_to_bel[(dx, dy)]))
+        pinned_dsps += 1
+    assert pinned_dsps == _pin_cols * _pin_chain == len(compute_dsp_cells), (
+        f"dsp_pin_grid mismatch: pinned={{pinned_dsps}}, expected={{_pin_cols * _pin_chain}}, cells={{len(compute_dsp_cells)}}"
+    )
+    print(f"PRE_PLACE_PINNED_COMPUTE_DSPS={{pinned_dsps}} (cols={{_pin_cols}} x chain={{_pin_chain}})", flush=True)
+print(f"PRE_PLACE_COMPUTE_DSP_COUNT={{len(compute_dsp_cells)}}", flush=True)
+"""
+    else:
+        dsp_section = f"""
+if compute_dsp_cells:
+    ctx.createRectangularRegion("compute_dsp_region", 0, 0, -1, -1)
+    n_cdsp = 0
+    for dx, dy, bel in dsp_bels:
+        if {dsp_dx0} <= dx <= {dsp_dx1} and {dsp_dy0} <= dy <= {dsp_dy1}:
+            call_region_api(ctx.addBelToRegion, ("compute_dsp_region", bel), ("compute_dsp_region", str(bel)), "addBelToRegion")
+            n_cdsp += 1
+    assert n_cdsp >= len(compute_dsp_cells), f"Insufficient compute_dsp_region DSP48E1 sites: {{n_cdsp}} < {{len(compute_dsp_cells)}}"
+    for cname_obj in compute_dsp_cells:
+        call_region_api(ctx.constrainCellToRegion, (str(cname_obj), "compute_dsp_region"), (cname_obj, "compute_dsp_region"), "constrainCellToRegion")
+    print(f"PRE_PLACE_REGION compute_dsp_region: dx={dsp_dx0}..{dsp_dx1} dy={dsp_dy0}..{dsp_dy1} dsp_sites={{n_cdsp}} constrained={{len(compute_dsp_cells)}}", flush=True)
+print(f"PRE_PLACE_COMPUTE_DSP_COUNT={{len(compute_dsp_cells)}}", flush=True)
+"""
+
     enable_any = bool(manifest["enable_ch0"] or manifest["enable_ch1"] or manifest["enable_axis"])
-    if enable_any:
+    if enable_any or fp_cfg:
         old_comp_reg = 'apply_region("compute_region",   "compute",   33,  161, 48,     189, 3.0)'
-        new_comp_reg = 'apply_region("compute_region",   "compute",   33,  140, 87,     199, 1.5)'
+        if fp_cfg:
+            new_comp_reg = (
+                f'apply_region("compute_region",   "compute",   {int(fp_cfg["x0"])},  {int(fp_cfg["y0"])}, '
+                f'{int(fp_cfg["x1"])},     {int(fp_cfg["y1"])}, {float(fp_cfg.get("min_factor", 1.5))})'
+            )
+        else:
+            new_comp_reg = 'apply_region("compute_region",   "compute",   33,  140, 87,     199, 1.5)'
         old_csr_reg = 'apply_region("csr_region",       "csr",       49,  161, 87,     239, 3.0)'
         new_csr_reg = 'apply_region("csr_region",       "csr",       49,  200, 87,     255, 2.0)'
         if old_comp_reg in src and old_csr_reg in src:
@@ -260,21 +336,9 @@ if compute_bram_cells:
     other_comp_brams = [c for c in compute_bram_cells if c not in c0_sock_brams and c not in c1_sock_brams]
     _apply_bram_subregion("c0_sock_bram_region", c0_sock_brams, (3, 4, 5), 80, 184)
     _apply_bram_subregion("c1_sock_bram_region", c1_sock_brams, (3, 4, 5), 190, 310)
-    _apply_bram_subregion("compute_bram_region", other_comp_brams, (4, 5, 6), 140, 250)
+    _apply_bram_subregion("compute_bram_region", other_comp_brams, {bram_bx!r}, {bram_sy0}, {bram_sy1})
 
-if compute_dsp_cells:
-    # Exact xc7k480t DSP48 columns inside compute_region (SLICE_X33..87, Y=140..189 -> DSP48_X2..X5, Y=52..79 = 112 sites)
-    ctx.createRectangularRegion("compute_dsp_region", 0, 0, -1, -1)
-    n_cdsp = 0
-    for dx, dy, bel in dsp_bels:
-        if 2 <= dx <= 5 and 52 <= dy <= 79:
-            call_region_api(ctx.addBelToRegion, ("compute_dsp_region", bel), ("compute_dsp_region", str(bel)), "addBelToRegion")
-            n_cdsp += 1
-    assert n_cdsp >= len(compute_dsp_cells), f"Insufficient compute_dsp_region DSP48E1 sites: {{n_cdsp}} < {{len(compute_dsp_cells)}}"
-    for cname_obj in compute_dsp_cells:
-        call_region_api(ctx.constrainCellToRegion, (str(cname_obj), "compute_dsp_region"), (cname_obj, "compute_dsp_region"), "constrainCellToRegion")
-    print(f"PRE_PLACE_REGION compute_dsp_region: dx=2..5 dy=52..79 dsp_sites={{n_cdsp}} constrained={{len(compute_dsp_cells)}}", flush=True)
-print(f"PRE_PLACE_COMPUTE_DSP_COUNT={{len(compute_dsp_cells)}}", flush=True)
+{dsp_section}
 """
     out_path.write_text(header + src + footer, encoding="utf-8", newline="\n")
 

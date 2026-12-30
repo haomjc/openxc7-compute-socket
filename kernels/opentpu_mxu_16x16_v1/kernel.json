@@ -1,0 +1,63 @@
+{
+  "name": "opentpu_mxu_16x16_v1",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "vendor_id": "0x4F545055",
+  "kernel_id": "0x00100100",
+  "enable_ch0": false,
+  "enable_ch1": false,
+  "enable_axis": true,
+  "target_clk_mhz": 200.0,
+  "floorplan": {
+    "x0": 64,
+    "y0": 0,
+    "x1": 147,
+    "y1": 164,
+    "min_factor": 1.4
+  },
+  "dsp_region": {
+    "dx0": 4,
+    "dy0": 0,
+    "dx1": 9,
+    "dy1": 65
+  },
+  "rtl_files": [
+    "../../third_party/opentpu/otpu_tech_dsp_xilinx7.sv",
+    "compute_kernel_top.v"
+  ],
+  "sim_rtl_files": [
+    "../../third_party/opentpu/otpu_tech_dsp_generic.sv",
+    "compute_kernel_top.v"
+  ],
+  "upstream_source": {
+    "repository": "https://github.com/FeSens/openTPU",
+    "commit": "d84db55712aba0d40811d7762cb052f05d55b7e5",
+    "module": "otpu_pe",
+    "license": "Apache-2.0"
+  },
+  "dsp_pin_grid": {
+    "cols": 16,
+    "chain_len": 16,
+    "dx_list": [
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+    ],
+    "dy_bases": [
+      40,
+      20,
+      0
+    ]
+  },
+  "bram_region": {
+    "bx": [
+      5,
+      6
+    ],
+    "sy0": 140,
+    "sy1": 199
+  }
+}

@@ -709,10 +709,17 @@ def main() -> int:
                     out.append(b)
         return out
 
+    _dsp_grid_re = re.compile(r"g_col\[(\d+)\]\.g_pe\[(\d+)\]")
+
     def sink_sort_key(scn: str) -> str:
         hit = _ssk_memo.get(scn)
         if hit is not None:
             return hit
+        _mdg = _dsp_grid_re.search(scn)
+        if _mdg:
+            dk = f"__dsp_c{int(_mdg.group(1)):03d}_p{int(_mdg.group(2)):03d}"
+            _ssk_memo[scn] = dk
+            return dk
         qn = _clean_q_name(scn)
         if qn:
             _ssk_memo[scn] = qn
@@ -977,6 +984,13 @@ def main() -> int:
                 ]
             else:
                 has_uclk_bram = (cbit_i == uclk_bit) and any(sct in ("RAMB36E1", "RAMB18E1") for _, sct, _, _ in sk)
+                is_comp_zone_ff = (cbit_i in (d0_bit, comp_bit)) and ("u_compute_zone" in cn_i)
+                has_comp_dsp_ce = is_comp_zone_ff and any(sct == "DSP48E1" and spn.startswith("CE") for _, sct, spn, _ in sk)
+                has_comp_dsp_in = is_comp_zone_ff and any(sct == "DSP48E1" and spn in ("A", "B", "C", "D") for _, sct, spn, _ in sk)
+                has_comp_dsp_ctrl = is_comp_zone_ff and any(
+                    sct == "DSP48E1" and spn in ("INMODE", "OPMODE", "ALUMODE", "CARRYINSEL") for _, sct, spn, _ in sk
+                )
+                allow_comp_ff_d = is_comp_zone_ff and (len(sk) >= 64)
                 elig = [
                     (owner_hint.get(scn, "other"), scn, spn, idx)
                     for scn, sct, spn, idx in sk
@@ -986,6 +1000,18 @@ def main() -> int:
                             cbit_i == uclk_bit
                             and sct in ("RAMB36E1", "RAMB18E1")
                             and spn.startswith(("WEA", "WEBWE", "ENA", "ENB", "ADDRA", "ADDRB"))
+                        )
+                        or (
+                            is_comp_zone_ff
+                            and sct == "DSP48E1"
+                            and spn not in ("CLK", "PCIN", "ACIN", "BCIN", "CARRYCASCIN", "MULTSIGNIN")
+                            and not spn.startswith("RST")
+                        )
+                        or (
+                            allow_comp_ff_d
+                            and sct in FF_TYPES
+                            and spn == "D"
+                            and not any(a in cells[scn].get("attributes", {}) for a in ("ASYNC_REG", "async_reg"))
                         )
                     )
                 ]
@@ -1003,6 +1029,14 @@ def main() -> int:
                 ff_trig, ff_cap = (16, 16) if has_uclk_bram else (20, 20)
             elif cbit_i == d125_bit:
                 ff_trig, ff_cap = 32, 24
+            elif not is_sock_sync_rst and has_comp_dsp_ce:
+                ff_trig, ff_cap = 112, 112
+            elif not is_sock_sync_rst and has_comp_dsp_in:
+                n_dsp_cells = max(1, len({scn for _, scn, _, _ in elig if cells.get(scn, {}).get("type") == "DSP48E1"}))
+                pins_per_dsp = max(1, sum(1 for _, scn, _, _ in elig if cells.get(scn, {}).get("type") == "DSP48E1") // n_dsp_cells)
+                ff_trig = ff_cap = 6 * pins_per_dsp
+            elif not is_sock_sync_rst and has_comp_dsp_ctrl:
+                ff_trig, ff_cap = 32, 32
             elif cbit_i in (d0_bit, comp_bit):
                 ff_trig, ff_cap = 32, 32
             else:
@@ -1098,6 +1132,50 @@ def main() -> int:
                     for scn, spn, idx in grp:
                         cells[scn]["connections"][spn][idx] = nb
                     lut_reps += 1
+
+    # Synchronous comp_rst_n buffer tree for u_compute_zone (prevents 350+ sink single-hop routing)
+    sinks_rst = rebuild_sinks()
+    for cn_i, cv_i in list(cells.items()):
+        if "u_sock_csr_cdc" not in cn_i or cv_i["type"] != "FDRE":
+            continue
+        cbit_bs = cv_i["connections"].get("C", [])
+        cbit_i = cbit_bs[0] if cbit_bs and isinstance(cbit_bs[0], int) else -1
+        if cbit_i not in (d0_bit, comp_bit):
+            continue
+        qb = cv_i["connections"].get("Q", [None])[0]
+        if not isinstance(qb, int):
+            continue
+        q_names = set(bit_to_names.get(qb, ()))
+        if "u_sock_csr_cdc.comp_rst_sync2" not in q_names and not (
+            "comp_rst_n" in q_names and "u_compute_zone.rst_n" in q_names
+        ):
+            continue
+        comp_rst_sinks = [
+            (owner_hint.get(scn, "compute"), scn, spn, idx)
+            for scn, _, spn, idx in sinks_rst.get(qb, ())
+            if "u_compute_zone" in scn
+        ]
+        if len(comp_rst_sinks) > 48:
+            chunks = chunk_by_region(comp_rst_sinks, 32)
+            for r_i, (_rh, grp) in enumerate(chunks, 1):
+                nb = alloc_net_bit()
+                buf_cn = f"$flatten\\u_compute_zone.__comp_rst_buf_{r_i}"
+                cells[buf_cn] = {
+                    "hide_name": 1,
+                    "type": "FDRE",
+                    "parameters": {"INIT": "0"},
+                    "attributes": {},
+                    "port_directions": {"C": "input", "CE": "input", "D": "input", "R": "input", "Q": "output"},
+                    "connections": {"C": [cbit_i], "CE": ["1"], "D": [qb], "R": ["0"], "Q": [nb]},
+                }
+                owner_hint[buf_cn] = "compute"
+                for scn, spn, idx in grp:
+                    cells[scn]["connections"][spn][idx] = nb
+            print(
+                f"  COMP_RST_TREE   : buffered {len(comp_rst_sinks)} u_compute_zone rst_n sinks "
+                f"into {len(chunks)} local FDREs (<=32 sinks each)"
+            )
+            break
 
     new_lut_cnt = sum(1 for c_i in cells.values() if c_i["type"] in LUT_TYPES)
     new_ff_cnt = sum(1 for c_i in cells.values() if c_i["type"] in FF_TYPES)

@@ -11,7 +11,7 @@ EXT_PCIE="${EXT_PCIE:-${ROOT}/third_party/external/pcie_7x}"
 EXT_DDR3="${EXT_DDR3:-${ROOT}/third_party/external/uberddr3}"
 
 echo "=== [1/3] Compose manifests & syntax-check generated scripts ==="
-for k in anchor_v1 vec_mac_512_v1 axi4_shim_demo_v1 stream_xform_256_v1 opentpu_mxu_v1; do
+for k in anchor_v1 vec_mac_512_v1 axi4_shim_demo_v1 stream_xform_256_v1 opentpu_mxu_v1 opentpu_mxu_16x16_v1; do
   python3 "${TOOLS}/compose_soc.py" "${ROOT}/kernels/${k}/kernel.json" --out-dir "${GEN}/${k}"
   python3 -m py_compile "${GEN}/${k}/pre_place_socket_gen.py"
 done
@@ -88,6 +88,13 @@ run_sim "
     shell_v5/rtl/pcie_7s_bm_dma_128.v third_party/opentpu/otpu_tech_dsp_generic.sv \
     kernels/opentpu_mxu_v1/compute_kernel_top.v shell_v5/sim/tb_opentpu_mxu.v
   vvp '${SIM_OUT}/opentpu_mxu.vvp'
+
+  echo '--- Full-SoC DMA Stream Bypass: opentpu_mxu_16x16_v1 (16x16 INT8 systolic, 256 DSP) ---'
+  iverilog -g2012 -Icontract -Ithird_party/opentpu -s tb_opentpu_mxu_16x16 -o '${SIM_OUT}/opentpu_mxu_16x16.vvp' \
+    contract/compute_socket_csr_cdc.v contract/compute_socket_mem_cdc.v contract/compute_socket_axis_cdc.v \
+    shell_v5/rtl/pcie_7s_bm_dma_128.v third_party/opentpu/otpu_tech_dsp_generic.sv \
+    kernels/opentpu_mxu_16x16_v1/compute_kernel_top.v shell_v5/sim/tb_opentpu_mxu_16x16.v
+  vvp '${SIM_OUT}/opentpu_mxu_16x16.vvp'
 
   echo '--- 32-Entry DMA Descriptor Queue + Optional MSI ---'
   iverilog -g2012 -Icontract -s tb_dma_desc_queue -o '${SIM_OUT}/dma_desc_queue.vvp' \
