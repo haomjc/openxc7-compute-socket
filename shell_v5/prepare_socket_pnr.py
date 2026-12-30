@@ -466,6 +466,8 @@ def main() -> int:
                     owner_hint[cn_i] = "dma_125m"
                 elif cbit_i == ctrl_bit:
                     owner_hint[cn_i] = "dma_sys"
+                elif cbit_i == uclk_bit:
+                    owner_hint[cn_i] = "pcie_user"
         elif "u_pcie_csr" in cn_i or "axis128_pcie_to_csr" in src_i or any(n.startswith("u_pcie_csr.") for n in q_names_i):
             if ct_i in FF_TYPES:
                 if cbit_i == d125_bit:

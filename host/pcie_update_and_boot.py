@@ -32,6 +32,7 @@ THIS_DIR = Path(__file__).resolve().parent
 if str(THIS_DIR) not in sys.path:
     sys.path.insert(0, str(THIS_DIR))
 
+from pcie_transport import create_pcie_transport  # noqa: E402
 from hil_verify_vec_mac import (  # noqa: E402
     DEFAULT_WIN32_DEVICE_PATH,
     REG_CAPS,
@@ -501,7 +502,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Pure-PCIe Update-Slot BPI Flash Programmer & Live ICAPE2 MultiBoot Tool"
     )
-    parser.add_argument("--device", default=DEFAULT_WIN32_DEVICE_PATH, help="Win32 PCIe device path")
+    parser.add_argument("--device", default=DEFAULT_WIN32_DEVICE_PATH, help="Win32 device path or Linux PCI BDF")
+    parser.add_argument("--backend", choices=("auto", "win32", "vfio", "sysfs"), default="auto", help="PCIe transport backend")
     parser.add_argument("--bit", type=Path, default=None, help="Source Xilinx 7-series .bit file")
     parser.add_argument("--save-bin", type=Path, default=None, help="Optional path to save patched _bpi_crc.bin")
     parser.add_argument("--report", type=Path, default=None, help="Optional path to write JSON report")
@@ -559,7 +561,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.flash_update_slot and bpi_words is None:
         raise SystemExit("--flash-update-slot requires --bit <path>")
 
-    with Win32PcieBar0DmaTransport(args.device) as tr:
+    with create_pcie_transport(args.device, backend=args.backend) as tr:
         bpi = BpiFlashUpdater(tr, csr_base=UNIFIED_SOC_BPI_CSR_BASE)
 
         if args.status or not (args.flash_update_slot or args.multiboot_update or args.multiboot_golden):

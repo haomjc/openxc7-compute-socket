@@ -89,6 +89,11 @@ run_sim "
     kernels/opentpu_mxu_v1/compute_kernel_top.v shell_v5/sim/tb_opentpu_mxu.v
   vvp '${SIM_OUT}/opentpu_mxu.vvp'
 
+  echo '--- 32-Entry DMA Descriptor Queue + Optional MSI ---'
+  iverilog -g2012 -Icontract -s tb_dma_desc_queue -o '${SIM_OUT}/dma_desc_queue.vvp' \
+    shell_v5/rtl/dma_desc_queue.v shell_v5/rtl/pcie_7s_bm_dma_128.v shell_v5/sim/tb_dma_desc_queue.v
+  vvp '${SIM_OUT}/dma_desc_queue.vvp'
+
   echo '--- Socket v2 Memory Arbiter ---'
   iverilog -g2012 -Isocket_v2/rtl -s tb_socket_v2_mem_arb -o '${SIM_OUT}/v2_mem_arb.vvp' \
     socket_v2/rtl/socket_v2_mem_arb.v socket_v2/sim/tb_socket_v2_mem_arb.v
@@ -125,7 +130,7 @@ docker run --rm -v "${ROOT}:/work" "${SYNTH_IMAGE}" bash -lc '
   mkdir -p build_audit
   EXT_PCIE=third_party/external/pcie_7x/src
   EXT_DDR3=third_party/external/uberddr3/rtl
-  SHELL_SRCS="shell_v5/rtl/ypcb_pcie_x8_dual_ddr3_socket_top.v shell_v5/rtl/axis128_250_to_256_125_bridge.v shell_v5/rtl/pcie_7s_bm_dma_128.v shell_v5/rtl/ddr3_ch_wrappers.v shell_v5/rtl/clk_wiz.v ${EXT_DDR3}/ddr3_top.v ${EXT_DDR3}/ddr3_controller.v ${EXT_DDR3}/ddr3_phy.v shell_v5/rtl/hsiao_ecc_72_64.v shell_v5/rtl/ddr3_ch_ecc_subsystem.v shell_v5/rtl/joint_soc_csr.v shell_v5/rtl/pcie_smbus_controller.v shell_v5/rtl/bpi_nor_writer.v shell_v5/rtl/icap_multiboot.v shell_v5/rtl/lm73_i2c_poller.v shell_v5/rtl/diff_clk_freq_meter.v shell_v5/rtl/jtag_bscan_axil_bridge.v shell_v5/rtl/axis128_pcie_to_csr.v ${EXT_PCIE}/pcie_axi_rx.v ${EXT_PCIE}/pcie_axi_tx.v ${EXT_PCIE}/pcie_tx_thrtl_ctl.v ${EXT_PCIE}/pcie_brams.v ${EXT_PCIE}/pcie_block_x8.v ${EXT_PCIE}/pipe_wrapper_gtx_x8.v ${EXT_PCIE}/xilinx_pcie_mmcm.v ${EXT_PCIE}/pcie_7x_x8.v contract/compute_socket_csr_cdc.v contract/compute_socket_mem_cdc.v contract/compute_socket_axis_cdc.v"
+  SHELL_SRCS="shell_v5/rtl/ypcb_pcie_x8_dual_ddr3_socket_top.v shell_v5/rtl/axis128_250_to_256_125_bridge.v shell_v5/rtl/dma_desc_queue.v shell_v5/rtl/pcie_7s_bm_dma_128.v shell_v5/rtl/ddr3_ch_wrappers.v shell_v5/rtl/clk_wiz.v ${EXT_DDR3}/ddr3_top.v ${EXT_DDR3}/ddr3_controller.v ${EXT_DDR3}/ddr3_phy.v shell_v5/rtl/hsiao_ecc_72_64.v shell_v5/rtl/ddr3_ch_ecc_subsystem.v shell_v5/rtl/joint_soc_csr.v shell_v5/rtl/pcie_smbus_controller.v shell_v5/rtl/bpi_nor_writer.v shell_v5/rtl/icap_multiboot.v shell_v5/rtl/lm73_i2c_poller.v shell_v5/rtl/diff_clk_freq_meter.v shell_v5/rtl/jtag_bscan_axil_bridge.v shell_v5/rtl/axis128_pcie_to_csr.v ${EXT_PCIE}/pcie_axi_rx.v ${EXT_PCIE}/pcie_axi_tx.v ${EXT_PCIE}/pcie_tx_thrtl_ctl.v ${EXT_PCIE}/pcie_brams.v ${EXT_PCIE}/pcie_block_x8.v ${EXT_PCIE}/pipe_wrapper_gtx_x8.v ${EXT_PCIE}/xilinx_pcie_mmcm.v ${EXT_PCIE}/pcie_7x_x8.v contract/compute_socket_csr_cdc.v contract/compute_socket_mem_cdc.v contract/compute_socket_axis_cdc.v"
   KSRCS=$(python3 -c "import json; print(' '.join(json.load(open('generated/combo_3k_v2/filelist_synth.json'))))")
   yosys -p "read_verilog -sv -Icontract -Isocket_v2/rtl -Ithird_party/opentpu -Igenerated/combo_3k_v2 ${SHELL_SRCS} ${KSRCS}; synth_xilinx -flatten -abc9 -noiopad -noclkbuf -run begin:finalize -arch xc7 -nosrl -top ypcb_pcie_x8_dual_ddr3_socket_top; setattr -mod -unset keep_hierarchy *; setattr -unset keep_hierarchy */c:*; flatten; clean; iopadmap -bits -outpad OBUF I:O -inpad IBUF O:I -toutpad OBUFT ~T:I:O -tinoutpad IOBUF ~T:O:I:IO A:top; techmap -map +/techmap.v -map +/xilinx/cells_map.v; clkbufmap -buf BUFG O:I; clean; hierarchy -check; stat -tech xilinx; check -noinit; blackbox =A:whitebox; write_json build_audit/top_combo_3k_v2.json" > build_audit/synth_combo_3k_v2.log 2>&1
   echo "FULL_SYNTH_DONE: build_audit/top_combo_3k_v2.json"

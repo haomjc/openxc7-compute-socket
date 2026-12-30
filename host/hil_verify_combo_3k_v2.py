@@ -29,6 +29,7 @@ from hil_verify_opentpu_mxu import (  # noqa: E402
     golden_xor32,
     pack_weight_words,
 )
+from pcie_transport import create_pcie_transport  # noqa: E402
 from hil_verify_vec_mac import (  # noqa: E402
     DEFAULT_WIN32_DEVICE_PATH,
     REG_CAPS,
@@ -229,6 +230,8 @@ def selftest_model() -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Socket v2 combo_3k_v2 Live Silicon HIL Verifier")
     ap.add_argument("--selftest", action="store_true", help="Run offline golden-model self-test only")
+    ap.add_argument("--device", default=DEFAULT_WIN32_DEVICE_PATH, help="Win32 device path or Linux PCI BDF")
+    ap.add_argument("--backend", choices=("auto", "win32", "vfio", "sysfs"), default="auto", help="PCIe transport backend")
     ap.add_argument("--report", type=Path, default=THIS_DIR / "hil_combo_3k_v2_report.json", help="Report JSON path")
     args = ap.parse_args(argv)
 
@@ -237,13 +240,14 @@ def main(argv: list[str] | None = None) -> int:
 
     report: dict[str, Any] = {
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        "device": DEFAULT_WIN32_DEVICE_PATH,
+        "device": args.device,
+        "backend": args.backend,
         "kernel": "combo_3k_v2",
         "abi_ver": "2.0",
         "target_clk_mhz": 200.0,
     }
 
-    with Win32PcieBar0DmaTransport(DEFAULT_WIN32_DEVICE_PATH) as tr:
+    with create_pcie_transport(args.device, backend=args.backend) as tr:
         magic = tr.read32(REG_MAGIC)
         assert magic == SOC_MAGIC_P8D3, f"Bad Shell MAGIC: 0x{magic:08X}"
         assert tr.read32(REG_DMA_ID) == DMA_MAGIC_DMA8, "Missing DMA8"

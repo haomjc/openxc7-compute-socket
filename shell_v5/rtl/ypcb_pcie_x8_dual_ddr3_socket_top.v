@@ -536,13 +536,13 @@ module ypcb_pcie_x8_dual_ddr3_socket_top #(
         .cfg_pmcsr_powerstate           (),
         .cfg_pmcsr_pme_status           (),
         .cfg_received_func_lvl_rst      (),
-        .cfg_interrupt                  (1'b0),
-        .cfg_interrupt_rdy              (),
+        .cfg_interrupt                  (pcie_cfg_interrupt),
+        .cfg_interrupt_rdy              (pcie_cfg_interrupt_rdy),
         .cfg_interrupt_assert           (1'b0),
-        .cfg_interrupt_di               (8'd0),
+        .cfg_interrupt_di               (pcie_cfg_interrupt_di),
         .cfg_interrupt_do               (),
         .cfg_interrupt_mmenable         (),
-        .cfg_interrupt_msienable        (),
+        .cfg_interrupt_msienable        (pcie_cfg_interrupt_msienable),
         .cfg_interrupt_msixenable       (),
         .cfg_interrupt_msixfm           (),
         .cfg_interrupt_stat             (1'b0),
@@ -654,6 +654,17 @@ module ypcb_pcie_x8_dual_ddr3_socket_top #(
     wire         bar0_tx_tlast, bar0_tx_tvalid, bar0_tx_tready;
     wire [3:0]   bar0_tx_tuser;
 
+    wire         pcie_cfg_interrupt, pcie_cfg_interrupt_rdy, pcie_cfg_interrupt_msienable;
+    wire [7:0]   pcie_cfg_interrupt_di;
+    wire         leg_dma_start, leg_dma_dir, leg_dma_loopback, leg_dma_split_cpld, leg_dma_wire_only, leg_dma_stream_bypass;
+    wire [1:0]   leg_dma_ch_sel;
+    wire [31:0]  leg_dma_host_addr_lo, leg_dma_host_addr_hi;
+    wire [24:0]  leg_dma_ddr_addr;
+    wire [23:0]  leg_dma_len_bytes;
+    wire         dmaq_push_stb, dmaq_ctrl_we, dmaq_irq_we, dmaq_csr_busy;
+    wire [6:0]   dmaq_push_flags;
+    wire [31:0]  dmaq_ctrl_wdata, dmaq_irq_wdata;
+    wire [31:0]  dmaq_status_word, dmaq_ctrl_word, dmaq_completed, dmaq_total_cycles, dmaq_irq_word;
     wire         dma_cmd_start, dma_cmd_dir, dma_cmd_loopback, dma_cmd_split_cpld, dma_cmd_wire_only, dma_cmd_stream_bypass;
     wire         dma_h2c_axis_tvalid, dma_h2c_axis_tlast, dma_h2c_axis_tready;
     wire [255:0] dma_h2c_axis_tdata;
@@ -687,6 +698,56 @@ module ypcb_pcie_x8_dual_ddr3_socket_top #(
     wire [127:0] c1_dma_rd_data;
     wire         c1_t_dma_stall, c1_t_dma_wr_done, c1_t_dma_rd_valid;
     wire [127:0] c1_t_dma_rd_data;
+
+    dma_desc_queue #(.DEPTH(32), .PTR_W(5)) u_dmaq (
+        .sys_clk                   (sys_clk),
+        .sys_rst_n                 (sys_rst_n),
+        .i_leg_start               (leg_dma_start),
+        .i_leg_dir                 (leg_dma_dir),
+        .i_leg_loopback            (leg_dma_loopback),
+        .i_leg_ch_sel              (leg_dma_ch_sel),
+        .i_leg_split_cpld          (leg_dma_split_cpld),
+        .i_leg_wire_only           (leg_dma_wire_only),
+        .i_leg_stream_bypass       (leg_dma_stream_bypass),
+        .i_leg_host_addr_lo        (leg_dma_host_addr_lo),
+        .i_leg_host_addr_hi        (leg_dma_host_addr_hi),
+        .i_leg_ddr_addr            (leg_dma_ddr_addr),
+        .i_leg_len_bytes           (leg_dma_len_bytes),
+        .i_q_push_stb              (dmaq_push_stb),
+        .i_q_push_flags            (dmaq_push_flags),
+        .i_q_ctrl_we               (dmaq_ctrl_we),
+        .i_q_ctrl_wdata            (dmaq_ctrl_wdata),
+        .i_q_irq_we                (dmaq_irq_we),
+        .i_q_irq_wdata             (dmaq_irq_wdata),
+        .o_q_status_word           (dmaq_status_word),
+        .o_q_ctrl_word             (dmaq_ctrl_word),
+        .o_q_completed             (dmaq_completed),
+        .o_q_total_cycles          (dmaq_total_cycles),
+        .o_q_irq_word              (dmaq_irq_word),
+        .o_csr_busy                (dmaq_csr_busy),
+        .o_dma_cmd_start           (dma_cmd_start),
+        .o_dma_cmd_dir             (dma_cmd_dir),
+        .o_dma_cmd_loopback        (dma_cmd_loopback),
+        .o_dma_cmd_ch_sel          (dma_cmd_ch_sel),
+        .o_dma_cmd_split_cpld      (dma_cmd_split_cpld),
+        .o_dma_cmd_wire_only       (dma_cmd_wire_only),
+        .o_dma_cmd_stream_bypass   (dma_cmd_stream_bypass),
+        .o_dma_host_addr_lo        (dma_host_addr_lo),
+        .o_dma_host_addr_hi        (dma_host_addr_hi),
+        .o_dma_ddr_addr            (dma_ddr_addr),
+        .o_dma_len_bytes           (dma_len_bytes),
+        .i_dma_busy                (dma_busy),
+        .i_dma_done_sticky         (dma_done_sticky),
+        .i_dma_err_bme_off         (dma_err_bme_off),
+        .i_dma_err_cpl             (dma_err_cpl),
+        .i_dma_cycles              (dma_cycles),
+        .pcie_user_clk             (user_clk_out),
+        .pcie_user_rst_n           (!u250_rst_q),
+        .i_cfg_interrupt_msienable (pcie_cfg_interrupt_msienable),
+        .i_cfg_interrupt_rdy       (pcie_cfg_interrupt_rdy),
+        .o_cfg_interrupt           (pcie_cfg_interrupt),
+        .o_cfg_interrupt_di        (pcie_cfg_interrupt_di)
+    );
 
     pcie_7s_bm_dma_128 u_dma (
         .user_clk           (dma_clk_125m),
@@ -1727,18 +1788,18 @@ module ypcb_pcie_x8_dual_ddr3_socket_top #(
         .o_icap_trig_tog        (icap_trig_tog),
         .i_icap_busy_sync       (icap_busy_s2),
         .i_icap_done_tog_sync   (icap_done_tog_s2),
-        .o_dma_cmd_start        (dma_cmd_start),
-        .o_dma_cmd_dir          (dma_cmd_dir),
-        .o_dma_cmd_loopback     (dma_cmd_loopback),
-        .o_dma_cmd_ch_sel       (dma_cmd_ch_sel),
-        .o_dma_cmd_split_cpld   (dma_cmd_split_cpld),
-        .o_dma_cmd_wire_only    (dma_cmd_wire_only),
-        .o_dma_cmd_stream_bypass(dma_cmd_stream_bypass),
-        .o_dma_host_addr_lo     (dma_host_addr_lo),
-        .o_dma_host_addr_hi     (dma_host_addr_hi),
-        .o_dma_ddr_addr         (dma_ddr_addr),
-        .o_dma_len_bytes        (dma_len_bytes),
-        .i_dma_busy             (dma_busy),
+        .o_dma_cmd_start        (leg_dma_start),
+        .o_dma_cmd_dir          (leg_dma_dir),
+        .o_dma_cmd_loopback     (leg_dma_loopback),
+        .o_dma_cmd_ch_sel       (leg_dma_ch_sel),
+        .o_dma_cmd_split_cpld   (leg_dma_split_cpld),
+        .o_dma_cmd_wire_only    (leg_dma_wire_only),
+        .o_dma_cmd_stream_bypass(leg_dma_stream_bypass),
+        .o_dma_host_addr_lo     (leg_dma_host_addr_lo),
+        .o_dma_host_addr_hi     (leg_dma_host_addr_hi),
+        .o_dma_ddr_addr         (leg_dma_ddr_addr),
+        .o_dma_len_bytes        (leg_dma_len_bytes),
+        .i_dma_busy             (dmaq_csr_busy),
         .i_dma_done_sticky      (dma_done_sticky),
         .i_dma_err_bme_off      (dma_err_bme_off),
         .i_dma_err_cpl          (dma_err_cpl),
@@ -1747,6 +1808,17 @@ module ypcb_pcie_x8_dual_ddr3_socket_top #(
         .i_dma_cycles           (dma_cycles),
         .i_dma_err_cnt          (dma_err_cnt),
         .i_compute_id           (compute_id_w),
+        .o_dmaq_push_stb        (dmaq_push_stb),
+        .o_dmaq_push_flags      (dmaq_push_flags),
+        .o_dmaq_ctrl_we         (dmaq_ctrl_we),
+        .o_dmaq_ctrl_wdata      (dmaq_ctrl_wdata),
+        .o_dmaq_irq_we          (dmaq_irq_we),
+        .o_dmaq_irq_wdata       (dmaq_irq_wdata),
+        .i_dmaq_status_word     (dmaq_status_word),
+        .i_dmaq_ctrl_word       (dmaq_ctrl_word),
+        .i_dmaq_completed       (dmaq_completed),
+        .i_dmaq_total_cycles    (dmaq_total_cycles),
+        .i_dmaq_irq_word        (dmaq_irq_word),
         .o_sock_csr_req         (sock_csr_req),
         .o_sock_csr_we          (sock_csr_we),
         .o_sock_csr_addr        (sock_csr_addr),

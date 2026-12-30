@@ -185,6 +185,19 @@ module joint_soc_csr #(
     input  wire [31:0]  i_dma_err_cnt,
     input  wire [31:0]  i_compute_id,
 
+    // 32-Entry Hardware DMA Descriptor Queue & Optional MSI CSRs (0x368..0x37C)
+    output reg          o_dmaq_push_stb,
+    output reg  [6:0]   o_dmaq_push_flags,
+    output reg          o_dmaq_ctrl_we,
+    output reg  [31:0]  o_dmaq_ctrl_wdata,
+    output reg          o_dmaq_irq_we,
+    output reg  [31:0]  o_dmaq_irq_wdata,
+    input  wire [31:0]  i_dmaq_status_word,
+    input  wire [31:0]  i_dmaq_ctrl_word,
+    input  wire [31:0]  i_dmaq_completed,
+    input  wire [31:0]  i_dmaq_total_cycles,
+    input  wire [31:0]  i_dmaq_irq_word,
+
     // External Compute Socket v1 CSR Portal (BAR0 0x800..0xFFF -> local 0x000..0x7FC)
     output reg          o_sock_csr_req,
     output reg          o_sock_csr_we,
@@ -411,6 +424,12 @@ module joint_soc_csr #(
             6'h17: rmux_b3 = i_dma_err_cnt;                                // 0x35C
             6'h18: rmux_b3 = 32'h444D_4138;                                // 0x360 ("DMA8")
             6'h19: rmux_b3 = i_compute_id;                                 // 0x364 ("CMP1"/"SOCK")
+            6'h1A: rmux_b3 = 32'd0;                                        // 0x368 REG_DMAQ_PUSH (WO)
+            6'h1B: rmux_b3 = i_dmaq_status_word;                           // 0x36C REG_DMAQ_STATUS
+            6'h1C: rmux_b3 = i_dmaq_ctrl_word;                             // 0x370 REG_DMAQ_CTRL
+            6'h1D: rmux_b3 = i_dmaq_completed;                             // 0x374 REG_DMAQ_COMPLETED
+            6'h1E: rmux_b3 = i_dmaq_total_cycles;                          // 0x378 REG_DMAQ_TOTAL_CYCLES
+            6'h1F: rmux_b3 = i_dmaq_irq_word;                              // 0x37C REG_DMAQ_IRQ_CTRL
             6'h20: rmux_b3 = {28'd0, o_sock_c1_drain, o_sock_c0_drain, o_sock_clr_sticky, o_sock_soft_rst}; // 0x380
             6'h21: rmux_b3 = i_sock_status_word;                           // 0x384
             default: rmux_b3 = 32'hDEAD_BEEF;
@@ -502,6 +521,12 @@ module joint_soc_csr #(
             o_dma_host_addr_hi     <= 32'd0;
             o_dma_ddr_addr         <= 25'd0;
             o_dma_len_bytes        <= 24'd0;
+            o_dmaq_push_stb        <= 1'b0;
+            o_dmaq_push_flags      <= 7'd0;
+            o_dmaq_ctrl_we         <= 1'b0;
+            o_dmaq_ctrl_wdata      <= 32'd0;
+            o_dmaq_irq_we          <= 1'b0;
+            o_dmaq_irq_wdata       <= 32'd0;
             o_sock_csr_req         <= 1'b0;
             o_sock_csr_we          <= 1'b0;
             o_sock_csr_addr        <= 11'd0;
@@ -524,6 +549,9 @@ module joint_soc_csr #(
             o_smb_cmd_stb  <= 1'b0;
             o_bpi_start       <= 1'b0;
             o_dma_cmd_start   <= 1'b0;
+            o_dmaq_push_stb   <= 1'b0;
+            o_dmaq_ctrl_we    <= 1'b0;
+            o_dmaq_irq_we     <= 1'b0;
             o_sock_csr_req    <= 1'b0;
             o_sock_clr_sticky <= 1'b0;
 
@@ -686,6 +714,18 @@ module joint_soc_csr #(
                             6'h13: o_dma_host_addr_hi <= txn_wd_b3_q;          // 0x34C REG_DMA_HOST_HI
                             6'h14: o_dma_ddr_addr     <= txn_wd_b3_q[24:0];    // 0x350 REG_DMA_DDR_ADDR
                             6'h15: o_dma_len_bytes    <= txn_wd_b3_q[23:0];    // 0x354 REG_DMA_LEN_BYTES
+                            6'h1A: begin                                       // 0x368 REG_DMAQ_PUSH
+                                o_dmaq_push_stb   <= 1'b1;
+                                o_dmaq_push_flags <= txn_wd_b3_q[7:1];
+                            end
+                            6'h1C: begin                                       // 0x370 REG_DMAQ_CTRL
+                                o_dmaq_ctrl_we    <= 1'b1;
+                                o_dmaq_ctrl_wdata <= txn_wd_b3_q;
+                            end
+                            6'h1F: begin                                       // 0x37C REG_DMAQ_IRQ_CTRL
+                                o_dmaq_irq_we     <= 1'b1;
+                                o_dmaq_irq_wdata  <= txn_wd_b3_q;
+                            end
                             6'h20: begin                                       // 0x380 REG_SOCK_CTRL
                                 o_sock_soft_rst   <= txn_wd_b3_q[0];
                                 o_sock_clr_sticky <= txn_wd_b3_q[1];
