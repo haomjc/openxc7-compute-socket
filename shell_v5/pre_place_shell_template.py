@@ -807,7 +807,7 @@ apply_region("ch1_region",       "ch1",       0,   260, ch1_x1, 379, ch_min_fact
 apply_region("smbus_region",     "smbus",     0,   190, 32,     239, 3.0)
 apply_region("compute_region",   "compute",   33,  161, 48,     189, 3.0)
 apply_region("csr_region",       "csr",       49,  161, 87,     239, 3.0)
-apply_region("dma_sys_region",   "dma_sys",   88,  175, 113,    260, 2.4)
+apply_region("dma_sys_region",   "dma_sys",   88,  175, 113,    309, 2.4)
 apply_region("dma_125m_region",  "dma_125m",  114, 165, 147,    275, 2.2)
 # Strictly LEFT of PCIE_BOT (SLICE_X148..169, Y=186..243 = 1276 SLICEs = 24.7% FF, zero cap risk, 58 rows tall)
 apply_region("pcie_user_region", "pcie_user", 148, 186, 169,    243, 2.5)
