@@ -1212,7 +1212,7 @@ def main() -> int:
 
     meta = {
         "kernel": manifest["name"],
-        "shell_r36": 52,
+        "shell_r36": 54,
         "shell_r18": 8,
         "compute_r36": comp_r36,
         "compute_r18": comp_r18,
