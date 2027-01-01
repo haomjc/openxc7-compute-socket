@@ -1,0 +1,60 @@
+{
+  "name": "axi4_mo_dma_512_v1",
+  "version": "1.0.0",
+  "license": "MIT",
+  "vendor_id": "0x4F50454E",
+  "kernel_id": "0x00050100",
+  "enable_ch0": true,
+  "enable_ch1": true,
+  "enable_axis": false,
+  "target_clk_mhz": 200.0,
+  "frontend": "slang",
+  "sv_std": "1800-2023",
+  "sv_top": "compute_kernel_top",
+  "rtl_files": [
+    "../../contract/axi4_512_mo_bridge.v",
+    "axi4_512_pkg.sv",
+    "axi4_mo_stream_engine.sv",
+    "compute_kernel_top.sv"
+  ],
+  "description": "SystemVerilog-2023 (read_slang) dual-channel 16-outstanding AXI4-512 ECC DDR3 DMA/XOR/checksum engine.",
+  "floorplan": {
+    "x0": 33,
+    "y0": 150,
+    "x1": 87,
+    "y1": 259,
+    "min_factor": 1.5
+  },
+  "csr_region": {
+    "x0": 88,
+    "y0": 85,
+    "x1": 113,
+    "y1": 174,
+    "min_factor": 2.0
+  },
+  "ch0_region": {
+    "x0": 0,
+    "y0": 20,
+    "x1": 63,
+    "y1": 149,
+    "min_factor": 2.2
+  },
+  "ch0_bram_region": {
+    "bx": [
+      1,
+      2
+    ],
+    "sy0": 35,
+    "sy1": 104,
+    "min_sites": 16
+  },
+  "ch1_bram_region": {
+    "bx": [
+      1,
+      2
+    ],
+    "sy0": 275,
+    "sy1": 344,
+    "min_sites": 16
+  }
+}

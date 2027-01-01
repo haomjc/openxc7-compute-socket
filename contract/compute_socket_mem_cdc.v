@@ -106,8 +106,6 @@ module sock_async_fifo_sdp #(
     wire            out_ready     = !o_rd_valid || i_rd_en;
     wire            out_fire      = o_rd_valid && i_rd_en;
     wire [ADDR_W:0] rptr_bin_p2   = rptr_bin_p1_q + {{ADDR_W{1'b0}}, 1'b1};
-    wire            out_ce        = (!o_rd_valid || i_rd_en) && (skid_valid_q || s0_valid_q);
-    wire            skid_ld_s0    = (o_rd_valid && !i_rd_en) && s0_valid_q && !skid_valid_q;
 
     genvar gs;
     generate
@@ -124,9 +122,13 @@ module sock_async_fifo_sdp #(
             always @(posedge rd_clk) begin
                 if (mem_rd_en)
                     dout_q <= mem[cons_bin_q[ADDR_W-1:0]];
-                if (skid_ld_s0)
+                // Load skid payload whenever skid slot is empty (!skid_valid_q).
+                // sl_skid_q is only observed when skid_valid_q == 1'b1, cutting i_rd_en off the 512-FF CE cone.
+                if (!skid_valid_q)
                     sl_skid_q <= dout_q;
-                if (out_ce)
+                // Load output payload whenever output is advancing (!o_rd_valid || i_rd_en).
+                // When neither skid_valid_q nor s0_valid_q is set, o_rd_valid <= 1'b0 so sl_out_q is unused.
+                if (out_ready)
                     sl_out_q <= skid_valid_q ? sl_skid_q : dout_q;
             end
             assign o_rd_data[64*gs +: 64] = sl_out_q;

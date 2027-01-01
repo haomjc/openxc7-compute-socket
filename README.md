@@ -20,6 +20,7 @@ Open-source **4-plane compute socket contract (v1)** and **multi-kernel concurre
   - `vec_mac_512_v1` (dual-channel 512-bit DDR3 vector MAC, 48 `DSP48E1`, MIT)
   - `stream_xform_256_v1` (16× `int16` affine `AXIS-256` pipeline, 16 `DSP48E1`, MIT)
   - `opentpu_mxu_v1` (4×8 systolic `INT8` MXU adapted from [`FeSens/openTPU`](https://github.com/FeSens/openTPU), 32 `DSP48E1`, Apache-2.0)
+  - `axi4_mo_dma_512_v1` (SystemVerilog-2023 `read_slang` dual-channel multi-outstanding AXI4-512 streaming DMA engine over reusable `contract/axi4_512_mo_bridge.v`, MIT)
   - `combo_3k_v2` (concurrent 3-kernel Socket v2 reference combo: `vec_mac_512_v1` + `stream_xform_256_v1` + `opentpu_mxu_v1`)
 - **[`host/`](host/README.md)** — Vendor-neutral Win32 BAR0/DMA transport interface, pure-PCIe BPI flash + MultiBoot tool, and live-silicon HIL verification scripts.
 
@@ -35,6 +36,20 @@ Tested on **`combo_3k_v2`** (3 concurrent kernels, `96 DSP48E1`, `95 RAMB36E1`, 
 | 1 MiB C2H DMA throughput | **3.197 GB/s** |
 | Dual-channel DDR3-1066 ECC errors | **0 SEC / 0 DED** across 6-in-1 concurrent stress (`LM73 = 42.5 °C`) |
 | Compute output verification | **0 mismatches** across all 3 co-resident kernels |
+
+### `axi4_mo_dma_512_v1` (SV-2023 `read_slang`, `KERNEL_ID=0x00050100`)
+
+Multi-outstanding AXI4-512 dual-channel benchmark (`axi_len=15`, `clk=200 MHz`, `mps=128 B`, `88 RAMB36E1`, `8 RAMB18E1`, `0 DSP48E1`, `0 SRL`):
+
+| Metric | Measured Result |
+| --- | --- |
+| Physical clock closure (`nextpnr-himbaechel`) | **All Stage 2 gates PASS** (`clk200_0_bufg=205.63 MHz`, `user_clk_out=283.13 MHz`, `dma_clk_125m=160.85 MHz`, `controller_clk=131.48 MHz`, `clk200_1_bufg=341.18 MHz`) |
+| Pure-PCIe Update-Slot (`0x0180_0000`) flash | **222.14 s** (Golden Slot & Barrier 1 untouched, CRC32C verified) |
+| Zero-JTAG `ICAPE2` MultiBoot relink | **3.51 s** (`VENDOR=0x4F50454E`, `KID=0x00050100`) |
+| Mode 0 (`CH0 -> CH1`, 2 MiB, `MAX_OUT=1 -> 16`) | **2.19 -> 4.06 GB/s** (**1.85×** speedup; saturates at `MO=4`, `0` mismatches) |
+| Mode 1 (`CH0 -> CH0`, 2 MiB, `MAX_OUT=8`) | **2.01 GB/s** one-way (`0` mismatches) |
+| Mode 2 (`CH0 + CH1` parallel read-sum, 2 MiB/ch) | **8.13 GB/s** aggregate (**2.00×** scaling vs single channel) |
+| Dual-channel DDR3 ECC & thermal | **0 SEC / 0 DED**, `LM73 = 41.75 °C` (`soft_rst` recovery PASS) |
 
 ## Quick Start
 
@@ -58,6 +73,13 @@ KERNEL=combo_3k_v2 TOOLCHAIN=himbaechel CHIPDB_DIR=/path/to/chipdb ./shell_v5/pn
 
 ## Related Upstream Contributions
 
+- [`openXC7/nextpnr#399`](https://github.com/openXC7/nextpnr/pull/399) — `placer_heap`: clamp ctrl-set search to region and index sparse `constr_bels` tiles
+- [`openXC7/nextpnr#398`](https://github.com/openXC7/nextpnr/pull/398) — `router2`: opt-in soft congestion-weight restart with tail protection
+- [`openXC7/nextpnr#397`](https://github.com/openXC7/nextpnr/pull/397) — `docs`: note Kintex-7 `ICAP.IN_USE` support in PR guide
+- [`openXC7/nextpnr#396`](https://github.com/openXC7/nextpnr/pull/396) — `place`: enforce `testRegion` in refine passes and disjoint `PlacePartition` splits
+- [`openXC7/nextpnr#395`](https://github.com/openXC7/nextpnr/pull/395) — `placer_heap`: preserve cell strength and cluster entries on `try_place_cluster` rollback
+- [`openXC7/nextpnr#394`](https://github.com/openXC7/nextpnr/pull/394) — `router2`: fix off-by-one boundary in MT partition binning
+- [`openXC7/nextpnr#392`](https://github.com/openXC7/nextpnr/pull/392) — `placer_heap`: warn when active BEL-constrained regions overlap
 - [`openXC7/nextpnr#374`](https://github.com/openXC7/nextpnr/pull/374) — `is_pip_unavail()` per-tile-type flag cache (`-7.1%` to `-10.3%` `Router2` runtime)
 - [`openXC7/nextpnr#373`](https://github.com/openXC7/nextpnr/pull/373) — Buffered clock IO pin routing fix
 - [`openXC7/prjxray#153`](https://github.com/openXC7/prjxray/pull/153) — Live `XC7K480T` silicon confirmations

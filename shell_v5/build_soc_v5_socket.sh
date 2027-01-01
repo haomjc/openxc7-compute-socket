@@ -11,7 +11,7 @@ EXT_PCIE="${EXT_PCIE:-${ROOT}/third_party/external/pcie_7x}"
 EXT_DDR3="${EXT_DDR3:-${ROOT}/third_party/external/uberddr3}"
 
 echo "=== [1/3] Compose manifests & syntax-check generated scripts ==="
-for k in anchor_v1 vec_mac_512_v1 axi4_shim_demo_v1 stream_xform_256_v1 opentpu_mxu_v1 opentpu_mxu_16x16_v1; do
+for k in anchor_v1 vec_mac_512_v1 axi4_shim_demo_v1 stream_xform_256_v1 opentpu_mxu_v1 opentpu_mxu_16x16_v1 axi4_mo_dma_512_v1; do
   python3 "${TOOLS}/compose_soc.py" "${ROOT}/kernels/${k}/kernel.json" --out-dir "${GEN}/${k}"
   python3 -m py_compile "${GEN}/${k}/pre_place_socket_gen.py"
 done
@@ -117,7 +117,44 @@ run_sim "
     generated/combo_3k_v2/compute_kernel_top.v \
     socket_v2/sim/tb_socket_v2_combo.v
   vvp '${SIM_OUT}/v2_combo.vvp'
+
+  echo '--- Reusable Multi-Outstanding AXI4-512 <-> Native-512 Bridge ---'
+  iverilog -g2012 -Icontract -s tb_axi4_512_mo_bridge -o '${SIM_OUT}/axi4_mo_brg.vvp' \
+    contract/axi4_512_mo_bridge.v shell_v5/sim/tb_axi4_512_mo_bridge.v
+  vvp '${SIM_OUT}/axi4_mo_brg.vvp'
 "
+
+if command -v make >/dev/null 2>&1 && command -v g++ >/dev/null 2>&1; then
+  echo "=== [2b/3] Verilator SV-2023 full-CDC simulation (axi4_mo_dma_512_v1) ==="
+  VSIM_DIR="/tmp/openxc7_sock_vsim"
+  mkdir -p "${VSIM_DIR}"
+  if command -v verilator >/dev/null 2>&1; then
+    VROOT="$(verilator -V | awk '/VERILATOR_ROOT/ {print $NF; exit}')"
+    verilator --cc --exe --main --timing --Wno-WIDTH --Wno-LATCH --Wno-UNUSED --Wno-UNOPTFLAT --Wno-DECLFILENAME --Wno-BLKSEQ --Wno-MULTIDRIVEN --Wno-MODDUP --Wno-COMBDLY -Wno-fatal \
+      --Mdir "${VSIM_DIR}/vobj_axi4_mo" -I"${ROOT}/contract" -I"${ROOT}/kernels/axi4_mo_dma_512_v1" --top-module tb_axi4_mo_dma_512 \
+      "${ROOT}/contract/compute_socket_csr_cdc.v" "${ROOT}/contract/compute_socket_mem_cdc.v" "${ROOT}/contract/axi4_512_mo_bridge.v" \
+      "${ROOT}/kernels/axi4_mo_dma_512_v1/axi4_512_pkg.sv" "${ROOT}/kernels/axi4_mo_dma_512_v1/axi4_mo_stream_engine.sv" "${ROOT}/kernels/axi4_mo_dma_512_v1/compute_kernel_top.sv" \
+      "${ROOT}/shell_v5/sim/tb_axi4_mo_dma_512.sv"
+    make -C "${VSIM_DIR}/vobj_axi4_mo" VERILATOR_ROOT="${VROOT}" -f Vtb_axi4_mo_dma_512.mk -j"$(nproc)"
+    "${VSIM_DIR}/vobj_axi4_mo/Vtb_axi4_mo_dma_512"
+  else
+    docker run --rm -u "$(id -u):$(id -g)" -v "${ROOT}:/work:ro" -v "${VSIM_DIR}:/out" "${SIM_IMAGE}" bash -lc '
+      set -euo pipefail
+      cd /work
+      rm -rf /out/vobj_axi4_mo /out/vroot
+      mkdir -p /out/vroot
+      cp -r /opt/oss-cad-suite/share/verilator/include /out/vroot/include
+      cp -r /opt/oss-cad-suite/share/verilator/bin /out/vroot/bin 2>/dev/null || true
+      verilator --cc --exe --main --timing --Wno-WIDTH --Wno-LATCH --Wno-UNUSED --Wno-UNOPTFLAT --Wno-DECLFILENAME --Wno-BLKSEQ --Wno-MULTIDRIVEN --Wno-MODDUP --Wno-COMBDLY -Wno-fatal \
+        --Mdir /out/vobj_axi4_mo -Icontract -Ikernels/axi4_mo_dma_512_v1 --top-module tb_axi4_mo_dma_512 \
+        contract/compute_socket_csr_cdc.v contract/compute_socket_mem_cdc.v contract/axi4_512_mo_bridge.v \
+        kernels/axi4_mo_dma_512_v1/axi4_512_pkg.sv kernels/axi4_mo_dma_512_v1/axi4_mo_stream_engine.sv kernels/axi4_mo_dma_512_v1/compute_kernel_top.sv \
+        shell_v5/sim/tb_axi4_mo_dma_512.sv
+    '
+    make -C "${VSIM_DIR}/vobj_axi4_mo" VERILATOR_ROOT="${VSIM_DIR}/vroot" -f Vtb_axi4_mo_dma_512.mk -j"$(nproc)"
+    "${VSIM_DIR}/vobj_axi4_mo/Vtb_axi4_mo_dma_512"
+  fi
+fi
 
 if [ "${MODE}" = "--sim-only" ]; then
   echo "SIM_ONLY_COMPLETE"

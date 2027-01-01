@@ -279,21 +279,146 @@ if compute_dsp_cells:
 print(f"PRE_PLACE_COMPUTE_DSP_COUNT={{len(compute_dsp_cells)}}", flush=True)
 """
 
+    csr_cfg = manifest.get("csr_region")
+    smbus_cfg = manifest.get("smbus_region")
     enable_any = bool(manifest["enable_ch0"] or manifest["enable_ch1"] or manifest["enable_axis"])
-    if enable_any or fp_cfg:
+    comp_box = (33, 161, 48, 189)
+    csr_box = (49, 161, 87, 239)
+    smbus_box = (0, 190, 32, 239)
+    if enable_any or fp_cfg or csr_cfg:
         old_comp_reg = 'apply_region("compute_region",   "compute",   33,  161, 48,     189, 3.0)'
         if fp_cfg:
+            comp_box = (int(fp_cfg["x0"]), int(fp_cfg["y0"]), int(fp_cfg["x1"]), int(fp_cfg["y1"]))
             new_comp_reg = (
-                f'apply_region("compute_region",   "compute",   {int(fp_cfg["x0"])},  {int(fp_cfg["y0"])}, '
-                f'{int(fp_cfg["x1"])},     {int(fp_cfg["y1"])}, {float(fp_cfg.get("min_factor", 1.5))})'
+                f'apply_region("compute_region",   "compute",   {comp_box[0]},  {comp_box[1]}, '
+                f'{comp_box[2]},     {comp_box[3]}, {float(fp_cfg.get("min_factor", 1.5))})'
             )
         else:
+            comp_box = (33, 140, 87, 199)
             new_comp_reg = 'apply_region("compute_region",   "compute",   33,  140, 87,     199, 1.5)'
         old_csr_reg = 'apply_region("csr_region",       "csr",       49,  161, 87,     239, 3.0)'
-        new_csr_reg = 'apply_region("csr_region",       "csr",       49,  200, 87,     255, 2.0)'
+        if csr_cfg:
+            csr_box = (int(csr_cfg["x0"]), int(csr_cfg["y0"]), int(csr_cfg["x1"]), int(csr_cfg["y1"]))
+            new_csr_reg = (
+                f'apply_region("csr_region",       "csr",       {csr_box[0]},  {csr_box[1]}, '
+                f'{csr_box[2]},     {csr_box[3]}, {float(csr_cfg.get("min_factor", 2.0))})'
+            )
+        else:
+            csr_box = (49, 200, 87, 255)
+            new_csr_reg = 'apply_region("csr_region",       "csr",       49,  200, 87,     255, 2.0)'
         if old_comp_reg in src and old_csr_reg in src:
             src = src.replace(old_comp_reg, new_comp_reg, 1)
             src = src.replace(old_csr_reg, new_csr_reg, 1)
+
+    if smbus_cfg:
+        old_smbus_reg = 'apply_region("smbus_region",     "smbus",     0,   190, 32,     239, 3.0)'
+        smbus_box = (int(smbus_cfg["x0"]), int(smbus_cfg["y0"]), int(smbus_cfg["x1"]), int(smbus_cfg["y1"]))
+        new_smbus_reg = (
+            f'apply_region("smbus_region",     "smbus",     {smbus_box[0]},   {smbus_box[1]}, '
+            f'{smbus_box[2]},     {smbus_box[3]}, {float(smbus_cfg.get("min_factor", 3.0))})'
+        )
+        if old_smbus_reg in src:
+            src = src.replace(old_smbus_reg, new_smbus_reg, 1)
+
+    ch0_cfg = manifest.get("ch0_region")
+    ch0_box = (0, 20, 63, 139)
+    c0_sys_y1 = 139
+    if ch0_cfg:
+        ch0_x0 = int(ch0_cfg["x0"])
+        ch0_y0 = int(ch0_cfg["y0"])
+        ch0_x1 = int(ch0_cfg["x1"])
+        ch0_y1 = int(ch0_cfg["y1"])
+        ch0_mf = float(ch0_cfg.get("min_factor", 2.2))
+        old_pick = 'ch0_x1 = pick_x1("ch0", 20, 139, 55, 88, ch_min_factor)'
+        old_apply = 'apply_region("ch0_region",       "ch0",       0,   20,  ch0_x1, 139, ch_min_factor)'
+        if old_pick not in src:
+            raise ValueError("Template missing expected ch0_x1 pick_x1 line")
+        if old_apply not in src:
+            raise ValueError("Template missing expected ch0_region apply_region line")
+        src = src.replace(old_pick, f"ch0_x1 = {ch0_x1}", 1)
+        src = src.replace(
+            old_apply,
+            f'apply_region("ch0_region",       "ch0",       {ch0_x0},   {ch0_y0},  ch0_x1, {ch0_y1}, {ch0_mf})',
+            1,
+        )
+        ch0_box = (ch0_x0, ch0_y0, ch0_x1, ch0_y1)
+        c0_sys_y1 = max(139, ch0_y1)
+
+    ch0_bram_cfg = manifest.get("ch0_bram_region")
+    ch1_bram_cfg = manifest.get("ch1_bram_region")
+    if ch0_bram_cfg or ch1_bram_cfg:
+        ch0_bram_bx = tuple(int(v) for v in ch0_bram_cfg["bx"]) if ch0_bram_cfg else (0, 1, 2)
+        ch0_bram_sy0 = int(ch0_bram_cfg["sy0"]) if ch0_bram_cfg else 20
+        ch0_bram_sy1 = int(ch0_bram_cfg["sy1"]) if ch0_bram_cfg else 139
+        ch0_bram_min = int(ch0_bram_cfg.get("min_sites", 16)) if ch0_bram_cfg else 24
+        ch1_bram_bx = tuple(int(v) for v in ch1_bram_cfg["bx"]) if ch1_bram_cfg else (0, 1, 2)
+        ch1_bram_sy0 = int(ch1_bram_cfg["sy0"]) if ch1_bram_cfg else 260
+        ch1_bram_sy1 = int(ch1_bram_cfg["sy1"]) if ch1_bram_cfg else 379
+        ch1_bram_min = int(ch1_bram_cfg.get("min_sites", 16)) if ch1_bram_cfg else 24
+        old_bram_loop = """for rname, c_list, sy_min, sy_max in (
+    ("ch0_bram_region", ch0_bram_cells, 20, 139),
+    ("ch1_bram_region", ch1_bram_cells, 260, 379),
+):
+    ctx.createRectangularRegion(rname, 0, 0, -1, -1)
+    n_b36 = 0
+    for bx, by, sy_lo, sy_hi, bel in ramb36_bels:
+        if bx in (0, 1, 2) and sy_lo >= sy_min and sy_hi <= sy_max:
+            call_region_api(ctx.addBelToRegion, (rname, bel), (rname, str(bel)), "addBelToRegion")
+            if str(ctx.getBelType(bel)) in ("RAMB36E1_RAMB36E1", "RAMB36E1"):
+                n_b36 += 1
+    assert n_b36 >= 24, f"Insufficient {rname} sites: ramb36={n_b36}"
+    for cname_obj in c_list:
+        call_region_api(ctx.constrainCellToRegion, (str(cname_obj), rname), (cname_obj, rname), "constrainCellToRegion")
+    print(f"PRE_PLACE_REGION {rname}: bx in (0,1,2) sy={sy_min}..{sy_max} ramb36_sites={n_b36} constrained={len(c_list)}", flush=True)"""
+        if old_bram_loop not in src:
+            raise ValueError("Template missing expected ch0/ch1 bram_region loop")
+        new_bram_loop = f"""for rname, c_list, bx_tup, sy_min, sy_max, min_sites in (
+    ("ch0_bram_region", ch0_bram_cells, {ch0_bram_bx!r}, {ch0_bram_sy0}, {ch0_bram_sy1}, {ch0_bram_min}),
+    ("ch1_bram_region", ch1_bram_cells, {ch1_bram_bx!r}, {ch1_bram_sy0}, {ch1_bram_sy1}, {ch1_bram_min}),
+):
+    ctx.createRectangularRegion(rname, 0, 0, -1, -1)
+    n_b36 = 0
+    for bx, by, sy_lo, sy_hi, bel in ramb36_bels:
+        if bx in bx_tup and sy_lo >= sy_min and sy_hi <= sy_max:
+            call_region_api(ctx.addBelToRegion, (rname, bel), (rname, str(bel)), "addBelToRegion")
+            if str(ctx.getBelType(bel)) in ("RAMB36E1_RAMB36E1", "RAMB36E1"):
+                n_b36 += 1
+    assert n_b36 >= min_sites, f"Insufficient {{rname}} sites: ramb36={{n_b36}} < {{min_sites}}"
+    for cname_obj in c_list:
+        call_region_api(ctx.constrainCellToRegion, (str(cname_obj), rname), (cname_obj, rname), "constrainCellToRegion")
+    print(f"PRE_PLACE_REGION {{rname}}: bx in {{bx_tup}} sy={{sy_min}}..{{sy_max}} ramb36_sites={{n_b36}} constrained={{len(c_list)}}", flush=True)"""
+        src = src.replace(old_bram_loop, new_bram_loop, 1)
+
+    # Compile-time pairwise slice-region overlap guard
+    slice_regions = {
+        "compute_region": comp_box,
+        "csr_region": csr_box,
+        "ch0_region": ch0_box,
+        "ch1_region": (0, 260, 63, 379),
+        "smbus_region": smbus_box,
+        "dma_sys_region": (88, 175, 113, 260),
+        "dma_125m_region": (114, 165, 147, 275),
+        "pcie_user_region": (148, 186, 169, 243),
+        "pipe_region": (170, 200, 189, 290),
+    }
+    if manifest["enable_ch0"]:
+        slice_regions["c0_sock_sys_region"] = (ch0_box[2] + 1, 60, 87, c0_sys_y1)
+    if manifest["enable_ch1"]:
+        slice_regions["c1_sock_sys_region"] = (64, 260, 87, 339)
+
+    def _rects_overlap(a, b):
+        return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
+
+    rnames = list(slice_regions.keys())
+    for i in range(len(rnames)):
+        for j in range(i + 1, len(rnames)):
+            na, nb = rnames[i], rnames[j]
+            if na in ("compute_region", "csr_region", "smbus_region", "ch0_region") or nb in ("compute_region", "csr_region", "smbus_region", "ch0_region"):
+                if _rects_overlap(slice_regions[na], slice_regions[nb]):
+                    raise ValueError(
+                        f"Floorplan slice-region overlap between {na}={slice_regions[na]} "
+                        f"and {nb}={slice_regions[nb]} for kernel {manifest['name']}"
+                    )
 
     # 5. Append channel-split CDC BRAM, compute BRAM, and compute DSP placement regions
     header = (
@@ -326,7 +451,7 @@ def _apply_bram_subregion(rname, cells_list, bx_set, sy_min, sy_max):
     print(f"PRE_PLACE_REGION {{rname}}: bx in {{sorted(bx_set)}} sy={{sy_min}}..{{sy_max}} r36={{n_b36}} (req {{req_r36}}) r18={{n_b18}} (req {{req_r18}}) constrained={{len(cells_list)}}", flush=True)
 
 if reg_cells.get("c0_sock_sys"):
-    apply_region("c0_sock_sys_region", "c0_sock_sys", ch0_x1 + 1, 60, 87, 139, 2.0)
+    apply_region("c0_sock_sys_region", "c0_sock_sys", ch0_x1 + 1, 60, 87, {c0_sys_y1}, 2.0)
 if reg_cells.get("c1_sock_sys"):
     apply_region("c1_sock_sys_region", "c1_sock_sys", ch1_x1 + 1, 260, 87, 339, 2.0)
 
@@ -391,8 +516,60 @@ def main() -> int:
         f'`define SOCK_KERNEL_NAME "{manifest["name"]}"\n'
         "`endif\n"
     )
+    repo_root = Path(__file__).resolve().parent.parent
+
+    def _rel_or_abs(p: Path) -> str:
+        try:
+            return p.relative_to(repo_root).as_posix()
+        except ValueError:
+            return str(p)
+
+    frontend = str(manifest.get("frontend", "verilog")).strip().lower()
+    if frontend not in ("verilog", "slang"):
+        raise ValueError(f"Unsupported manifest frontend {frontend!r} (expected 'verilog' or 'slang')")
+    sv_std = str(manifest.get("sv_std", "1800-2023")).strip()
+    sv_top = str(manifest.get("sv_top", "compute_kernel_top")).strip()
+    sv_includes_raw = manifest.get("sv_includes", [])
+    if not isinstance(sv_includes_raw, list):
+        raise ValueError("Manifest sv_includes must be a list")
+    sv_includes_rel: list[str] = []
+    for inc in sv_includes_raw:
+        inc_p = (kdir / inc).resolve()
+        if not inc_p.is_dir():
+            raise FileNotFoundError(f"Kernel SV include dir not found: {inc_p}")
+        sv_includes_rel.append(_rel_or_abs(inc_p))
+    sv_defines = [str(x) for x in manifest.get("sv_defines", [])]
+    slang_flags = [str(x) for x in manifest.get("slang_flags", [])]
+    rtl_files_rel = [_rel_or_abs(Path(p)) for p in resolved_rtl]
+    out_dir_rel = _rel_or_abs(out_dir)
+
+    frontend_meta = {
+        "frontend": frontend,
+        "sv_std": sv_std,
+        "sv_top": sv_top,
+        "rtl_files_rel": rtl_files_rel,
+        "sv_includes_rel": sv_includes_rel,
+        "sv_defines": sv_defines,
+        "slang_flags": slang_flags,
+    }
+    if frontend == "slang":
+        parts = ["read_slang", "--std", sv_std, "--top", sv_top, "-I", "contract", "-I", out_dir_rel]
+        for inc_r in sv_includes_rel:
+            parts.extend(["-I", inc_r])
+        for df in sv_defines:
+            parts.extend(["-D", df])
+        parts.extend(slang_flags)
+        parts.extend(rtl_files_rel)
+        read_ys = " ".join(parts) + "\n"
+    else:
+        inc_args = [f"-I{out_dir_rel}", "-Icontract"] + [f"-I{r}" for r in sv_includes_rel]
+        def_args = [f"-D{df}" for df in sv_defines]
+        read_ys = " ".join(["read_verilog", "-sv"] + inc_args + def_args + rtl_files_rel) + "\n"
+
     (out_dir / "socket_config.vh").write_text(vh_text, encoding="utf-8", newline="\n")
     (out_dir / "kernel_rtl.list").write_text("\n".join(resolved_rtl) + "\n", encoding="utf-8", newline="\n")
+    (out_dir / "kernel_frontend.json").write_text(json.dumps(frontend_meta, indent=2) + "\n", encoding="utf-8", newline="\n")
+    (out_dir / "kernel_read.ys").write_text(read_ys, encoding="utf-8", newline="\n")
 
     if args.pre_place_template.is_file():
         _generate_pre_place(args.pre_place_template, out_dir / "pre_place_socket_gen.py", manifest)
@@ -402,7 +579,7 @@ def main() -> int:
     print(
         f"COMPOSED {manifest['name']} v{manifest['version']} "
         f"(ch0={en_ch0}, ch1={en_ch1}, axis={en_axis}, clk={manifest['target_clk_mhz']} MHz, "
-        f"rtl={len(resolved_rtl)} files, license={manifest['license']}) -> {out_dir}"
+        f"fe={frontend}, rtl={len(resolved_rtl)} files, license={manifest['license']}) -> {out_dir}"
     )
     return 0
 
