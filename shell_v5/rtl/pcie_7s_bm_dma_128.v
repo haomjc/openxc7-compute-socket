@@ -83,7 +83,7 @@ module dma_async_fifo_256x256 (
             rptr_bin_w_q[0]   <= rbin_w_hi_s1_q[0] ^ (^rgray_w_lo_s1_q[2:0]);
 
             full_q         <= (wr_used_next >= 9'd248);
-            wr_room_ge16_q <= (wr_used_next <= 9'd236); // >= 20 entries free (10 bursts)
+            wr_room_ge16_q <= (wr_used_next <= 9'd204); // >= 52 entries free (covers 2 x 512B slots + CDC lag)
             wr_room_ge64_q <= (wr_used_next <= 9'd180); // >= 76 entries free (38 bursts >> 16 in-flight)
 
             if (wr_fire) begin
@@ -273,14 +273,16 @@ endmodule
 //
 // Features:
 //   - Strict PCIe Base Spec 3-DW (MWr32/MRd32) & 4-DW (MWr64/MRd64) with automatic 4 KiB boundary clamping.
-//   - H2C: Up to 32 standard 5-bit tags (0x00..0x1F, legal even with ExtTag=0) x up to 256B MRd = 8 KiB in flight!
-//     8-Bank Block-RAM (8 x RAMB18E1) split-CplD out-of-order reassembly accepting up to 8 DWs/cycle (4.0 GB/s)
-//     with exact per-tag received-DW tracking (handles arbitrary split CplDs beyond 128B Lower_Address wrap).
+//   - H2C: Up to 16 standard 4-bit tags (0x00..0x0F, legal even with ExtTag=0) x up to 512B MRd = 8 KiB in flight!
+//     8-Bank Block-RAM (8 x RAMB18E1, full 256-deep utilization) split-CplD out-of-order reassembly accepting
+//     up to 8 DWs/cycle (4.0 GB/s) with exact Lower_Address / Tag / Length / SC checks & completion timeout watchdog.
 //   - C2H: Dynamic 128B / 256B MWr honoring live cfg_dcommand[7:5] MPS with zero inter-TLP bubbles (3.20-3.56 GB/s).
 //   - Independent per-channel 256-bit CDC FIFOs (u_h2c_fifo_c0/c1, u_c2h_fifo_c0/c1 = 16 x RAMB36E1) and
 //     up to 16 pipelined DDR3 reads per channel simultaneously (zero CH0/CH1 head-of-line blocking, 3.20 GB/s dual DDR3).
 //   - Optional wire-only benchmark mode (i_cmd_wire_only=1) bypassing DDR3 to measure raw PCIe Gen2 x8 wire ceiling.
-module pcie_7s_bm_dma_128 (
+module pcie_7s_bm_dma_128 #(
+    parameter integer CPL_WDOG_BITS = 24
+) (
     // 125 MHz PCIe DMA clock domain (256-bit dual-beat = 4.00 GB/s line rate)
     input  wire         user_clk,
     input  wire         user_rst_n,
@@ -407,6 +409,17 @@ module pcie_7s_bm_dma_128 (
         end
     endfunction
 
+    function [3:0] min3_b4;
+        input [3:0] a;
+        input [3:0] b;
+        input [3:0] c;
+        reg [3:0] ab;
+        begin
+            ab      = (a < b) ? a : b;
+            min3_b4 = (ab < c) ? ab : c;
+        end
+    endfunction
+
     localparam [6:0] FT_MRD32 = 7'b00_00000;
     localparam [6:0] FT_MRD64 = 7'b01_00000;
     localparam [6:0] FT_MWR32 = 7'b10_00000;
@@ -418,17 +431,23 @@ module pcie_7s_bm_dma_128 (
     // =========================================================================
     (* keep = "true", KEEP = "TRUE", dont_touch = "true" *) reg u_rst_a_n_q = 1'b0;
     (* keep = "true", KEEP = "TRUE", dont_touch = "true" *) reg u_rst_b_n_q = 1'b0;
+    (* ASYNC_REG = "TRUE" *) reg [15:0] u_req_id_s1    = 16'd0;
+    (* ASYNC_REG = "TRUE" *) reg        u_mps_256_s1   = 1'b0;
+    (* ASYNC_REG = "TRUE" *) reg [2:0]  u_mrrs_code_s1 = 3'd2;
     reg [15:0] u_req_id_q    = 16'd0;
     reg        u_mps_256_q   = 1'b0;
     reg [2:0]  u_mrrs_code_q = 3'd2;
     (* ASYNC_REG = "TRUE" *) reg u_bme_s1 = 1'b0, u_bme_q = 1'b0;
 
     always @(posedge user_clk) begin
-        u_rst_a_n_q   <= user_rst_n;
-        u_rst_b_n_q   <= u_rst_a_n_q;
-        u_req_id_q    <= i_cfg_requester_id;
-        u_mps_256_q   <= (i_cfg_dcommand[7:5] >= 3'd1);
-        u_mrrs_code_q <= i_cfg_dcommand[14:12];
+        u_rst_a_n_q    <= user_rst_n;
+        u_rst_b_n_q    <= u_rst_a_n_q;
+        u_req_id_s1    <= i_cfg_requester_id;
+        u_req_id_q     <= u_req_id_s1;
+        u_mps_256_s1   <= (i_cfg_dcommand[7:5] >= 3'd1);
+        u_mps_256_q    <= u_mps_256_s1;
+        u_mrrs_code_s1 <= i_cfg_dcommand[14:12];
+        u_mrrs_code_q  <= u_mrrs_code_s1;
         if (!u_rst_b_n_q) begin
             u_bme_s1 <= 1'b0;
             u_bme_q  <= 1'b0;
@@ -1127,10 +1146,9 @@ module pcie_7s_bm_dma_128 (
     assign       ext_cpld_rx_tready = u_ext_rx_en_q;
 
     // =========================================================================
-    // 5. 125 MHz 8-Bank Block-RAM Split-CplD Reorder Buffer (8 x RAMB18E1, 4 KiB)
-    //    16 standard tags (0x00..0x0F) x up to 256B = 4 KiB in flight (5.6 GB/s Little's Law).
-    //    2-stage pipelined P1 (16:1 tag lookup/update) -> P2 (8-bank rotator) -> RAMB18E1
-    //    cuts critical cone from 11 LUTs -> 4 LUTs (>175 MHz STA at 125 MHz!).
+    // 5. 125 MHz 8-Bank Block-RAM Split-CplD Reorder Buffer (8 x RAMB18E1, 8 KiB)
+    //    16 standard tags (0x00..0x0F) x up to 512B = 8 KiB in flight (full 256-deep BRAMs).
+    //    2-stage pipelined P1 (16:1 tag lookup + SC/Tag/Len/LowerAddr checks) -> P2 (8-bank rotator) -> RAMB18E1.
     // =========================================================================
     reg         cpl_in_pkt_in_q = 1'b0;
     reg         cpl_p1_vld_q    = 1'b0;
@@ -1141,19 +1159,25 @@ module pcie_7s_bm_dma_128 (
     reg [127:0] cpl_p1_t1_q     = 128'd0;
 
     reg [3:0]   cpl_slot_q      = 4'd0;
-    reg [5:0]   cpl_dw_idx_q    = 6'd0;
+    reg [6:0]   cpl_dw_idx_q    = 7'd0;
     reg [9:0]   cpl_rem_dw_q    = 10'd0;
+    reg         cpl_pkt_bad_q   = 1'b0;
+    reg         u_h2c_abort_q   = 1'b0;
+    reg [CPL_WDOG_BITS-1:0] u_cpl_wdog_q = {CPL_WDOG_BITS{1'b0}};
 
-    reg [6:0]   slot_rcvd_dw_q    [0:15]; // 0..64 DWs received per tag
-    reg [2:0]   slot_exp_bursts_q [0:15]; // 1..4 bursts (16/32/48/64 DWs) expected per tag
+    reg [7:0]   slot_rcvd_dw_q    [0:15]; // 0..128 DWs received per tag
+    reg [3:0]   slot_exp_bursts_q [0:15]; // 1..8 bursts (16..128 DWs) expected per tag
+    reg [15:0]  slot_addr_b6_q    = 16'd0;
     reg [15:0]  u_slot_done_q     = 16'd0;
 
-    // Stage P1: 16:1 slot lookup & count update (4 LUT levels max!)
+    // Stage P1: 16:1 slot lookup, protocol checks & count update
     wire [3:0]  p1_b0_slot     = cpl_p1_t0_q[75:72];
     wire [9:0]  p1_b0_len_dw   = cpl_p1_t0_q[9:0];
     wire [3:0]  p1_slot        = cpl_p1_is_b0_q ? p1_b0_slot : cpl_slot_q;
-    wire [6:0]  p1_slot_rcvd   = slot_rcvd_dw_q[p1_slot];
-    wire [5:0]  p1_base_dw     = cpl_p1_is_b0_q ? p1_slot_rcvd[5:0] : cpl_dw_idx_q;
+    wire [7:0]  p1_slot_rcvd   = slot_rcvd_dw_q[p1_slot];
+    wire [7:0]  p1_b0_rcvd     = slot_rcvd_dw_q[p1_b0_slot];
+    wire [7:0]  p1_b0_exp_dw   = {slot_exp_bursts_q[p1_b0_slot], 4'b0000};
+    wire [6:0]  p1_base_dw     = cpl_p1_is_b0_q ? p1_slot_rcvd[6:0] : cpl_dw_idx_q;
     wire [3:0]  p1_b0_ntot     = !cpl_p1_has_b1_q ? 4'd1
                                : ((|p1_b0_len_dw[9:3]) || (p1_b0_len_dw[2:0] >= 3'd5)) ? 4'd5
                                : ((p1_b0_len_dw[2:0] == 3'd0) ? 4'd1 : {1'b0, p1_b0_len_dw[2:0]});
@@ -1162,9 +1186,20 @@ module pcie_7s_bm_dma_128 (
                                : ((|cpl_rem_dw_q[9:2]) ? 4'd4 : {2'b00, cpl_rem_dw_q[1:0]});
     wire [3:0]  p1_n_tot       = cpl_p1_is_b0_q ? p1_b0_ntot : p1_bn_ntot;
     wire [9:0]  p1_rem_next    = (cpl_p1_is_b0_q ? p1_b0_len_dw : cpl_rem_dw_q) - {6'd0, p1_n_tot};
-    wire [6:0]  p1_new_rcvd    = p1_slot_rcvd + {3'd0, p1_n_tot};
-    wire [6:0]  p1_exp_dw      = {slot_exp_bursts_q[p1_slot], 4'b0000};
-    wire        p1_slot_fin    = cpl_p1_vld_q && (p1_new_rcvd == p1_exp_dw);
+    wire [7:0]  p1_new_rcvd    = p1_slot_rcvd + {4'd0, p1_n_tot};
+    wire [7:0]  p1_exp_dw      = {slot_exp_bursts_q[p1_slot], 4'b0000};
+
+    wire        p1_sc_ok       = (cpl_p1_t0_q[47:45] == 3'b000);
+    wire        p1_tag_ok      = (cpl_p1_t0_q[79:76] == 4'd0) && u_tag_busy_q[p1_b0_slot] && !u_slot_done_q[p1_b0_slot];
+    wire        p1_len_ok      = (p1_b0_len_dw != 10'd0)
+                              && (({3'd0, p1_b0_rcvd} + {1'b0, p1_b0_len_dw}) <= {3'd0, p1_b0_exp_dw});
+    wire [4:0]  p1_la_exp      = {slot_addr_b6_q[p1_b0_slot], 4'b0000} + p1_b0_rcvd[4:0];
+    wire        p1_la_ok       = u_lb_mode_q || ((cpl_p1_t0_q[70:66] == p1_la_exp) && (cpl_p1_t0_q[65:64] == 2'b00));
+    wire        p1_b0_ok       = p1_sc_ok && p1_tag_ok && p1_len_ok && p1_la_ok;
+    wire        p1_err_b0      = cpl_p1_vld_q && cpl_p1_is_b0_q && !p1_b0_ok;
+    wire        p1_beat_drop   = cpl_p1_is_b0_q ? !p1_b0_ok : cpl_pkt_bad_q;
+    wire        p1_wr_ok       = cpl_p1_vld_q && !p1_beat_drop && !u_h2c_abort_q;
+    wire        p1_slot_fin    = p1_wr_ok && (p1_new_rcvd == p1_exp_dw);
 
     wire [31:0] p1_dw [0:7];
     assign p1_dw[0] = cpl_p1_is_b0_q ? bswap32(cpl_p1_t0_q[127:96]) : bswap32(cpl_p1_t0_q[31:0]);
@@ -1179,7 +1214,7 @@ module pcie_7s_bm_dma_128 (
     // Pipeline cut P1 -> P2 (isolates 16:1 slot lookup from 8-bank 256-bit rotator!)
     reg        p2_vld_q        = 1'b0;
     reg [3:0]  p2_slot_q       = 4'd0;
-    reg [5:0]  p2_base_dw_q    = 6'd0;
+    reg [6:0]  p2_base_dw_q    = 7'd0;
     reg [3:0]  p2_n_tot_q      = 4'd0;
     reg [31:0] p2_dw_q [0:7];
     reg        p2_done_pulse_q = 1'b0;
@@ -1193,13 +1228,13 @@ module pcie_7s_bm_dma_128 (
     reg  [31:0] rb_wdata [0:7];
     integer bm;
     reg [2:0] j_rot;
-    reg [5:0] idx_rot;
+    reg [6:0] idx_rot;
     always @* begin
         for (bm = 0; bm < 8; bm = bm + 1) begin
             j_rot        = bm[2:0] - p2_base_dw_q[2:0];
-            idx_rot      = p2_base_dw_q + {3'b000, j_rot};
+            idx_rot      = p2_base_dw_q + {4'b0000, j_rot};
             rb_we[bm]    = p2_vld_q && ({1'b0, j_rot} < p2_n_tot_q);
-            rb_waddr[bm] = {1'b0, p2_slot_q, idx_rot[5:3]};
+            rb_waddr[bm] = {p2_slot_q, idx_rot[6:3]};
             rb_wdata[bm] = p2_dw_q[j_rot];
         end
     end
@@ -1208,15 +1243,14 @@ module pcie_7s_bm_dma_128 (
     reg  [7:0]  rb_waddr_q [0:7];
     reg  [31:0] rb_wdata_q [0:7];
 
-    // 256-bit In-Order Retire FSM -> decoupled u_h2c_fifo_c0 / u_h2c_fifo_c1
-    localparam [1:0] RET_IDLE = 2'd0;
-    localparam [1:0] RET_READ = 2'd1;
-    localparam [1:0] RET_DONE = 2'd2;
+    // 256-bit In-Order Retire FSM (2-state zero-bubble slot chaining) -> u_h2c_fifo_c0 / u_h2c_fifo_c1
+    localparam RET_IDLE = 1'b0;
+    localparam RET_READ = 1'b1;
 
-    (* fsm_encoding = "binary" *) reg [1:0] ret_state_q = RET_IDLE;
+    reg         ret_state_q     = RET_IDLE;
     reg [3:0]   ret_ptr_q       = 4'd0;
-    reg [2:0]   ret_row_q       = 3'd0;
-    reg [3:0]   ret_rows_rem_q  = 4'd0;
+    reg [3:0]   ret_row_q       = 4'd0;
+    reg [4:0]   ret_rows_rem_q  = 5'd0;
     reg         ret_burst_par_q = 1'b0;
     reg         ret_s1_val_q    = 1'b0;
     reg         ret_s1_ch1_q    = 1'b0;
@@ -1228,9 +1262,10 @@ module pcie_7s_bm_dma_128 (
     reg [255:0] ret_pipe_q      = 256'd0;
     reg         u_stream_q      = 1'b0;
 
-    wire ret_adv = !u_stream_q || !ret_pipe_val_q || m_axis_h2c_tready;
+    wire ret_adv       = !u_stream_q || !ret_pipe_val_q || m_axis_h2c_tready;
+    wire ret_slot_last = (ret_state_q == RET_READ) && (ret_rows_rem_q == 5'd1);
 
-    wire [7:0]   rb_raddr = {1'b0, ret_ptr_q, ret_row_q};
+    wire [7:0]   rb_raddr = {ret_ptr_q, ret_row_q};
     wire [255:0] rb_rdata256;
 
     genvar gb;
@@ -1285,6 +1320,7 @@ module pcie_7s_bm_dma_128 (
     reg [17:0] u_bursts_ret_q      = 18'd0;
     reg        u_bursts_rem_zero_q = 1'b1;
     reg        u_bursts_rem_ge4_q  = 1'b0;
+    reg        u_bursts_rem_ge8_q  = 1'b0;
     reg        u_bursts_ret_zero_q = 1'b1;
     reg [3:0]  u_issue_tag_q       = 4'd0;
     reg        u_tx_idle_q         = 1'b1;
@@ -1304,14 +1340,22 @@ module pcie_7s_bm_dma_128 (
     wire st_c2h_body = u_state_q[4];
     wire st_c2h_last = u_state_q[5];
 
-    // Strict 4 KiB page boundary & dynamic MPS / MRRS burst clamp (1..4 x 64B bursts)
+    // Strict 4 KiB page boundary & dynamic MPS / MRRS burst clamp (H2C 1..8 x 64B = up to 512B; C2H 1..4)
+    wire [3:0]  dist_cap_b8    = (u_host_addr_lo_q[5:3] == 3'b111 && u_host_addr_lo_q[2:0] != 3'b000)
+                               ? (4'd8 - {1'b0, u_host_addr_lo_q[2:0]})
+                               : 4'd8;
+    wire [3:0]  rem_cap_b8     = u_bursts_rem_ge8_q ? 4'd8 : {1'b0, u_bursts_rem_q[2:0]};
+    wire [3:0]  max_mrd_b      = u_lb_mode_q ? 4'd4
+                               : (u_mrrs_code_q == 3'd0) ? 4'd2
+                               : (u_mrrs_code_q == 3'd1) ? 4'd4
+                               : 4'd8;
+    wire [3:0]  h2c_req_b      = min3_b4(max_mrd_b, rem_cap_b8, dist_cap_b8);
+
     wire [2:0]  dist_cap_b     = (u_host_addr_lo_q[5:2] == 4'b1111 && u_host_addr_lo_q[1:0] != 2'b00)
                                ? (3'd4 - {1'b0, u_host_addr_lo_q[1:0]})
                                : 3'd4;
     wire [2:0]  rem_cap_b      = u_bursts_rem_ge4_q ? 3'd4 : {1'b0, u_bursts_rem_q[1:0]};
-    wire [2:0]  max_mrd_b      = u_lb_mode_q ? 3'd4 : ((u_mrrs_code_q == 3'd0 || !u_mps_256_q) ? 3'd2 : 3'd4);
     wire [2:0]  max_mwr_b      = (u_lb_mode_q || u_mps_256_q) ? 3'd4 : 3'd2;
-    wire [2:0]  h2c_req_b      = min3_b(max_mrd_b, rem_cap_b, dist_cap_b);
     wire [2:0]  c2h_pkt_raw_b  = min3_b(max_mwr_b, rem_cap_b, dist_cap_b);
     // Decompose 3-burst (192B) C2H MWr into 2+1 so single-channel never waits for ge8 (8 words vs 6!)
     wire [2:0]  c2h_pkt_b      = (c2h_pkt_raw_b == 3'd3) ? 3'd2 : c2h_pkt_raw_b;
@@ -1332,8 +1376,9 @@ module pcie_7s_bm_dma_128 (
 
     wire u_tx_free        = tx_s_ready_q;
     wire h2c_tag_free     = !u_tag_busy_q[u_issue_tag_q];
-    wire h2c_can_issue    = !u_bursts_rem_zero_q && h2c_tag_free && u_tx_free;
-    wire h2c_all_done     = u_bursts_rem_zero_q && u_bursts_ret_zero_q && !ret_s1_val_q && !ret_pipe_val_q && !dma_tx_tvalid_q && u_tx_idle_q;
+    wire h2c_can_issue    = !u_h2c_abort_q && !u_bursts_rem_zero_q && h2c_tag_free && u_tx_free;
+    wire h2c_all_done     = (u_h2c_abort_q || (u_bursts_rem_zero_q && u_bursts_ret_zero_q))
+                         && !ret_s1_val_q && !ret_pipe_val_q && !dma_tx_tvalid_q && u_tx_idle_q;
     wire c2h_all_done     = u_bursts_rem_zero_q && !dma_tx_tvalid_q && u_tx_idle_q;
     wire c2h_beat_ok      = !u_stream_q || s_axis_c2h_tvalid;
     wire c2h_step         = u_tx_free && c2h_beat_ok;
@@ -1356,15 +1401,15 @@ module pcie_7s_bm_dma_128 (
     wire [31:0] c2h_d6 = bswap32(c2h_raw256[223:192]);
     wire [31:0] c2h_d7 = bswap32(c2h_raw256[255:224]);
 
-    wire [2:0]  addr_step_b  = st_h2c_run ? h2c_req_b : u_c2h_pkt_bursts_q;
-    wire        u_addr_step  = u_tx_free && ((st_h2c_run && !u_bursts_rem_zero_q && h2c_tag_free) || (st_c2h_hdr && c2h_beat_ok));
-    wire [26:0] addr_lo_sum  = {1'b0, u_host_addr_lo_q} + {24'd0, addr_step_b};
-    wire [17:0] bursts_sub   = u_bursts_rem_q - {15'd0, addr_step_b};
+    wire [3:0]  addr_step_b  = st_h2c_run ? h2c_req_b : {1'b0, u_c2h_pkt_bursts_q};
+    wire        u_addr_step  = u_tx_free && ((st_h2c_run && !u_h2c_abort_q && !u_bursts_rem_zero_q && h2c_tag_free) || (st_c2h_hdr && c2h_beat_ok));
+    wire [26:0] addr_lo_sum  = {1'b0, u_host_addr_lo_q} + {23'd0, addr_step_b};
+    wire [17:0] bursts_sub   = u_bursts_rem_q - {14'd0, addr_step_b};
 
     wire [3:0]  ret_ptr_p1   = ret_ptr_q + 4'd1;
     wire        ret_room_ok  = u_stream_q ? 1'b1 : (h2c_c0_wr_room_ge16 && h2c_c1_wr_room_ge16);
     wire        ret_cur_ch1  = (u_chsel_q == 2'd1) || ((u_chsel_q == 2'd2) && ret_burst_par_q);
-    wire [17:0] u_bursts_ret_after = u_bursts_ret_q - {15'd0, slot_exp_bursts_q[ret_ptr_q]};
+    wire [17:0] u_bursts_ret_after = u_bursts_ret_q - {14'd0, slot_exp_bursts_q[ret_ptr_q]};
 
     wire [5:0] u_state_next;
     assign u_state_next[0] = (st_idle && !(u_start_fire_q && !u_start_bme_abort_q))
@@ -1384,7 +1429,7 @@ module pcie_7s_bm_dma_128 (
                           || (st_c2h_last && !u_tx_free);
 
     wire [15:0] h2c_tag_set_mask = (st_h2c_run && h2c_can_issue) ? (16'd1 << u_issue_tag_q) : 16'd0;
-    wire [15:0] ret_tag_clr_mask = (ret_state_q == RET_DONE && ret_adv) ? (16'd1 << ret_ptr_q) : 16'd0;
+    wire [15:0] ret_tag_clr_mask = (ret_slot_last && ret_adv) ? (16'd1 << ret_ptr_q) : 16'd0;
     wire [15:0] cpl_done_set_m   = p3_done_pulse_q ? (16'd1 << p3_done_slot_q) : 16'd0;
 
     integer si, rbi;
@@ -1409,6 +1454,7 @@ module pcie_7s_bm_dma_128 (
             u_bursts_ret_q      <= 18'd0;
             u_bursts_rem_zero_q <= 1'b1;
             u_bursts_rem_ge4_q  <= 1'b0;
+            u_bursts_rem_ge8_q  <= 1'b0;
             u_bursts_ret_zero_q <= 1'b1;
             u_issue_tag_q       <= 4'd0;
             u_tx_idle_q         <= 1'b1;
@@ -1419,6 +1465,10 @@ module pcie_7s_bm_dma_128 (
             u_c2h_word_half_q   <= 1'b0;
             u_tag_busy_q        <= 16'd0;
             u_slot_done_q       <= 16'd0;
+            slot_addr_b6_q      <= 16'd0;
+            cpl_pkt_bad_q       <= 1'b0;
+            u_h2c_abort_q       <= 1'b0;
+            u_cpl_wdog_q        <= {CPL_WDOG_BITS{1'b0}};
             p2_vld_q            <= 1'b0;
             p2_done_pulse_q     <= 1'b0;
             p2_done_slot_q      <= 4'd0;
@@ -1439,8 +1489,8 @@ module pcie_7s_bm_dma_128 (
             rb_we_q             <= 8'd0;
             ret_state_q         <= RET_IDLE;
             ret_ptr_q           <= 4'd0;
-            ret_row_q           <= 3'd0;
-            ret_rows_rem_q      <= 4'd0;
+            ret_row_q           <= 4'd0;
+            ret_rows_rem_q      <= 5'd0;
             ret_burst_par_q     <= 1'b0;
             ret_s1_val_q        <= 1'b0;
             ret_s1_ch1_q        <= 1'b0;
@@ -1451,8 +1501,8 @@ module pcie_7s_bm_dma_128 (
             ret_pipe_last_q     <= 1'b0;
             u_stream_q          <= 1'b0;
             for (si = 0; si < 16; si = si + 1) begin
-                slot_rcvd_dw_q[si]    <= 7'd0;
-                slot_exp_bursts_q[si] <= 3'd1;
+                slot_rcvd_dw_q[si]    <= 8'd0;
+                slot_exp_bursts_q[si] <= 4'd1;
             end
         end else begin
             start_u1  <= sys_start_tog;
@@ -1486,33 +1536,58 @@ module pcie_7s_bm_dma_128 (
                     cpl_in_pkt_in_q <= !cpl_rx_ends;
             end
 
-            p2_vld_q        <= cpl_p1_vld_q;
+            p2_vld_q        <= p1_wr_ok;
             p2_done_pulse_q <= p1_slot_fin;
             p2_done_slot_q  <= p1_slot;
             rb_we_q         <= rb_we;
             p3_done_pulse_q <= p2_done_pulse_q;
             p3_done_slot_q  <= p2_done_slot_q;
 
-            if (cpl_p1_vld_q && cpl_p1_is_b0_q) begin
-                if (cpl_p1_t0_q[47:45] != 3'b000) begin
-                    u_err_cpl_q <= 1'b1;
-                    u_err_cnt_q <= u_err_cnt_q + 32'd1;
-                end
+            if (cpl_p1_vld_q) begin
+                if (cpl_p1_is_b0_q)
+                    cpl_pkt_bad_q <= !p1_b0_ok && !cpl_p1_last_q;
+                else if (cpl_p1_last_q)
+                    cpl_pkt_bad_q <= 1'b0;
+            end
+
+            if (p1_err_b0) begin
+                u_err_cpl_q <= 1'b1;
+                u_err_cnt_q <= u_err_cnt_q + 32'd1;
+                if (st_h2c_run)
+                    u_h2c_abort_q <= 1'b1;
+            end
+
+            // Completion timeout watchdog (active while waiting on outstanding H2C tags)
+            if (!st_h2c_run || (u_tag_busy_q == 16'd0) || cpl_p1_vld_q || u_h2c_abort_q) begin
+                u_cpl_wdog_q <= {CPL_WDOG_BITS{1'b0}};
+            end else if (&u_cpl_wdog_q) begin
+                u_cpl_wdog_q  <= {CPL_WDOG_BITS{1'b0}};
+                u_err_cpl_q   <= 1'b1;
+                u_err_cnt_q   <= u_err_cnt_q + 32'd1;
+                u_h2c_abort_q <= 1'b1;
+            end else begin
+                u_cpl_wdog_q <= u_cpl_wdog_q + {{(CPL_WDOG_BITS-1){1'b0}}, 1'b1};
             end
 
             if (u_start_fire_q) begin
                 for (si = 0; si < 16; si = si + 1)
-                    slot_rcvd_dw_q[si] <= 7'd0;
-                u_tag_busy_q  <= 16'd0;
-                u_slot_done_q <= 16'd0;
+                    slot_rcvd_dw_q[si] <= 8'd0;
+                u_tag_busy_q   <= 16'd0;
+                u_slot_done_q  <= 16'd0;
+                slot_addr_b6_q <= 16'd0;
+                cpl_pkt_bad_q  <= 1'b0;
+                u_h2c_abort_q  <= 1'b0;
+                u_cpl_wdog_q   <= {CPL_WDOG_BITS{1'b0}};
             end else begin
-                if (cpl_p1_vld_q)
+                if (p1_wr_ok)
                     slot_rcvd_dw_q[p1_slot] <= p1_new_rcvd;
-                if (ret_state_q == RET_DONE && ret_adv)
-                    slot_rcvd_dw_q[ret_ptr_q] <= 7'd0;
+                if (ret_slot_last && ret_adv)
+                    slot_rcvd_dw_q[ret_ptr_q] <= 8'd0;
 
-                if (st_h2c_run && h2c_can_issue)
+                if (st_h2c_run && h2c_can_issue) begin
                     slot_exp_bursts_q[u_issue_tag_q] <= h2c_req_b;
+                    slot_addr_b6_q[u_issue_tag_q]    <= u_host_addr_lo_q[0];
+                end
 
                 u_tag_busy_q  <= (u_tag_busy_q  & ~ret_tag_clr_mask) | h2c_tag_set_mask;
                 u_slot_done_q <= (u_slot_done_q & ~ret_tag_clr_mask) | cpl_done_set_m;
@@ -1522,69 +1597,67 @@ module pcie_7s_bm_dma_128 (
                         && (u_lb_mode_q || (!pci_tx_out_tvalid_q && !pci_tx_skid_tvalid_q));
 
             if (tx_s_ready_q)
-                dma_tx_tvalid_q <= (st_h2c_run && !u_bursts_rem_zero_q && h2c_tag_free) || ((st_c2h_hdr || st_c2h_body) && c2h_beat_ok) || st_c2h_last;
+                dma_tx_tvalid_q <= (st_h2c_run && !u_h2c_abort_q && !u_bursts_rem_zero_q && h2c_tag_free) || ((st_c2h_hdr || st_c2h_body) && c2h_beat_ok) || st_c2h_last;
 
             if (u_start_fire_q) begin
                 u_bursts_rem_q      <= cmd_bursts_q;
                 u_bursts_rem_zero_q <= (cmd_bursts_q == 18'd0);
                 u_bursts_rem_ge4_q  <= (|cmd_bursts_q[17:2]);
+                u_bursts_rem_ge8_q  <= (|cmd_bursts_q[17:3]);
             end else if (u_addr_step) begin
                 u_bursts_rem_q      <= bursts_sub;
-                u_bursts_rem_zero_q <= (u_bursts_rem_q[17:3] == 15'd0) && (u_bursts_rem_q[2:0] == addr_step_b);
-                u_bursts_rem_ge4_q  <= (|u_bursts_rem_q[17:3]) || ({1'b0, u_bursts_rem_q[2:0]} >= (4'd4 + {1'b0, addr_step_b}));
+                u_bursts_rem_zero_q <= (u_bursts_rem_q[17:4] == 14'd0) && (u_bursts_rem_q[3:0] == addr_step_b);
+                u_bursts_rem_ge4_q  <= (|u_bursts_rem_q[17:4]) || ({1'b0, u_bursts_rem_q[3:0]} >= (5'd4 + {1'b0, addr_step_b}));
+                u_bursts_rem_ge8_q  <= (|u_bursts_rem_q[17:4]) || ({1'b0, u_bursts_rem_q[3:0]} >= (5'd8 + {1'b0, addr_step_b}));
             end
 
             u_cycles_sat_q <= (&u_cycles_q[31:4]);
             if (!st_idle && !u_cycles_sat_q)
                 u_cycles_q <= u_cycles_q + 32'd1;
 
-            // 256-bit Retire pipeline (bank_mem -> ret_s1 -> ret_pipe -> h2c_c0/c1 FIFOs or AXIS-256)
+            // 256-bit Retire pipeline (2-state zero-bubble slot chaining -> h2c_c0/c1 FIFOs or AXIS-256)
             if (ret_adv) begin
                 ret_pipe_val_q  <= ret_s1_val_q;
                 ret_pipe_ch1_q  <= ret_s1_ch1_q;
                 ret_pipe_last_q <= ret_s1_last_q;
 
-                case (ret_state_q)
+                if (u_h2c_abort_q) begin
+                    ret_s1_val_q  <= 1'b0;
+                    ret_s1_last_q <= 1'b0;
+                    ret_state_q   <= RET_IDLE;
+                end else case (ret_state_q)
                     RET_IDLE: begin
                         ret_s1_val_q  <= 1'b0;
                         ret_s1_last_q <= 1'b0;
                         if (u_slot_done_q[ret_ptr_q] && ret_room_ok) begin
-                            ret_row_q           <= 3'd0;
+                            ret_row_q           <= 4'd0;
                             ret_rows_rem_q      <= {slot_exp_bursts_q[ret_ptr_q], 1'b0};
-                            ret_is_final_slot_q <= (u_bursts_ret_q == {15'd0, slot_exp_bursts_q[ret_ptr_q]});
+                            ret_is_final_slot_q <= (u_bursts_ret_q == {14'd0, slot_exp_bursts_q[ret_ptr_q]});
                             ret_state_q         <= RET_READ;
                         end
                     end
                     RET_READ: begin
                         ret_s1_val_q   <= 1'b1;
                         ret_s1_ch1_q   <= ret_cur_ch1;
-                        ret_s1_last_q  <= ret_is_final_slot_q && (ret_rows_rem_q == 4'd1);
-                        ret_row_q      <= ret_row_q + 3'd1;
-                        ret_rows_rem_q <= ret_rows_rem_q - 4'd1;
+                        ret_s1_last_q  <= ret_is_final_slot_q && (ret_rows_rem_q == 5'd1);
                         if (ret_row_q[0])
                             ret_burst_par_q <= ~ret_burst_par_q;
-                        if (ret_rows_rem_q == 4'd1)
-                            ret_state_q <= RET_DONE;
-                    end
-                    RET_DONE: begin
-                        ret_s1_val_q        <= 1'b0;
-                        ret_s1_last_q       <= 1'b0;
-                        ret_ptr_q           <= ret_ptr_p1;
-                        u_bursts_ret_q      <= u_bursts_ret_after;
-                        u_bursts_ret_zero_q <= (u_bursts_ret_q == {15'd0, slot_exp_bursts_q[ret_ptr_q]});
-                        if (u_slot_done_q[ret_ptr_p1] && ret_room_ok) begin
-                            ret_row_q           <= 3'd0;
-                            ret_rows_rem_q      <= {slot_exp_bursts_q[ret_ptr_p1], 1'b0};
-                            ret_is_final_slot_q <= (u_bursts_ret_after == {15'd0, slot_exp_bursts_q[ret_ptr_p1]});
-                            ret_state_q         <= RET_READ;
+                        if (ret_rows_rem_q == 5'd1) begin
+                            ret_ptr_q           <= ret_ptr_p1;
+                            u_bursts_ret_q      <= u_bursts_ret_after;
+                            u_bursts_ret_zero_q <= (u_bursts_ret_q == {14'd0, slot_exp_bursts_q[ret_ptr_q]});
+                            if (u_slot_done_q[ret_ptr_p1] && ret_room_ok) begin
+                                ret_row_q           <= 4'd0;
+                                ret_rows_rem_q      <= {slot_exp_bursts_q[ret_ptr_p1], 1'b0};
+                                ret_is_final_slot_q <= (u_bursts_ret_after == {14'd0, slot_exp_bursts_q[ret_ptr_p1]});
+                                ret_state_q         <= RET_READ;
+                            end else begin
+                                ret_state_q <= RET_IDLE;
+                            end
                         end else begin
-                            ret_state_q <= RET_IDLE;
+                            ret_row_q      <= ret_row_q + 4'd1;
+                            ret_rows_rem_q <= ret_rows_rem_q - 5'd1;
                         end
-                    end
-                    default: begin
-                        ret_s1_val_q  <= 1'b0;
-                        ret_s1_last_q <= 1'b0;
-                        ret_state_q   <= RET_IDLE;
                     end
                 endcase
             end
@@ -1698,7 +1771,7 @@ module pcie_7s_bm_dma_128 (
                         32'd0,
                         {u_host_addr_lo_q, 6'd0},
                         {u_req_id_q, 4'b0000, u_issue_tag_q, 4'hF, 4'hF},
-                        {1'b0, FT_MRD32, 1'b0, 3'b000, 4'b0000, 1'b0, 1'b0, 2'b00, 2'b00, {3'b000, h2c_req_b, 4'b0000}}
+                        {1'b0, FT_MRD32, 1'b0, 3'b000, 4'b0000, 1'b0, 1'b0, 2'b00, 2'b00, {2'b00, h2c_req_b, 4'b0000}}
                     };
                     dma_tx_tkeep0_q <= 16'h0FFF;
                 end else begin
@@ -1706,7 +1779,7 @@ module pcie_7s_bm_dma_128 (
                         {u_host_addr_lo_q, 6'd0},
                         u_host_addr_hi_q,
                         {u_req_id_q, 4'b0000, u_issue_tag_q, 4'hF, 4'hF},
-                        {1'b0, FT_MRD64, 1'b0, 3'b000, 4'b0000, 1'b0, 1'b0, 2'b00, 2'b00, {3'b000, h2c_req_b, 4'b0000}}
+                        {1'b0, FT_MRD64, 1'b0, 3'b000, 4'b0000, 1'b0, 1'b0, 2'b00, 2'b00, {2'b00, h2c_req_b, 4'b0000}}
                     };
                     dma_tx_tkeep0_q <= 16'hFFFF;
                 end
@@ -1806,18 +1879,20 @@ module pcie_7s_bm_dma_128 (
     reg [127:0] c0_rd_lo_q      = 128'd0;
     reg [127:0] c1_rd_lo_q      = 128'd0;
     reg        s_u_done_seen_q  = 1'b0;
+    reg [3:0]  abort_drain_cnt_q = 4'd0;
 
     wire c0_can_accept = !o_c0_dma_stb || !i_c0_dma_stall;
     wire c1_can_accept = !o_c1_dma_stb || !i_c1_dma_stall;
+    wire s_h2c_abort_drain = (s_state_q == S_H2C) && s_u_done_seen_q && o_err_cpl;
 
     // Independent H2C beat pumps (128b/cycle per channel = 3.20 GB/s dual!)
-    wire c0_h2c_beat_fire = (s_state_q == S_H2C) && !cmd_wire_q && !c0_iss_zero_q && h2c_c0_rd_valid && c0_can_accept;
-    wire c1_h2c_beat_fire = (s_state_q == S_H2C) && !cmd_wire_q && !c1_iss_zero_q && h2c_c1_rd_valid && c1_can_accept;
-    wire c0_h2c_wire_pop  = (s_state_q == S_H2C) &&  cmd_wire_q && !c0_done_zero_q && h2c_c0_rd_valid;
-    wire c1_h2c_wire_pop  = (s_state_q == S_H2C) &&  cmd_wire_q && !c1_done_zero_q && h2c_c1_rd_valid;
+    wire c0_h2c_beat_fire = (s_state_q == S_H2C) && !s_h2c_abort_drain && !cmd_wire_q && !c0_iss_zero_q && h2c_c0_rd_valid && c0_can_accept;
+    wire c1_h2c_beat_fire = (s_state_q == S_H2C) && !s_h2c_abort_drain && !cmd_wire_q && !c1_iss_zero_q && h2c_c1_rd_valid && c1_can_accept;
+    wire c0_h2c_wire_pop  = (s_state_q == S_H2C) && !s_h2c_abort_drain &&  cmd_wire_q && !c0_done_zero_q && h2c_c0_rd_valid;
+    wire c1_h2c_wire_pop  = (s_state_q == S_H2C) && !s_h2c_abort_drain &&  cmd_wire_q && !c1_done_zero_q && h2c_c1_rd_valid;
 
-    assign h2c_c0_rd_en = (c0_h2c_beat_fire && c0_h2c_bidx_q[0]) || c0_h2c_wire_pop;
-    assign h2c_c1_rd_en = (c1_h2c_beat_fire && c1_h2c_bidx_q[0]) || c1_h2c_wire_pop;
+    assign h2c_c0_rd_en = (c0_h2c_beat_fire && c0_h2c_bidx_q[0]) || c0_h2c_wire_pop || (s_h2c_abort_drain && h2c_c0_rd_valid);
+    assign h2c_c1_rd_en = (c1_h2c_beat_fire && c1_h2c_bidx_q[0]) || c1_h2c_wire_pop || (s_h2c_abort_drain && h2c_c1_rd_valid);
 
     // Independent pipelined C2H readers (up to 16 outstanding reads per channel simultaneously!)
     wire c0_c2h_issue = (s_state_q == S_C2H) && !cmd_wire_q && !c0_iss_zero_q
@@ -1915,6 +1990,7 @@ module pcie_7s_bm_dma_128 (
             c0_rd_inflight_q <= 5'd0;
             c1_rd_inflight_q <= 5'd0;
             s_u_done_seen_q  <= 1'b0;
+            abort_drain_cnt_q <= 4'd0;
             o_c0_dma_stb     <= 1'b0;
             o_c0_dma_we      <= 1'b0;
             o_c0_dma_bidx    <= 2'd0;
@@ -1995,10 +2071,11 @@ module pcie_7s_bm_dma_128 (
                             c1_h2c_bidx_q    <= 2'd0;
                             c0_wire_half_q   <= 1'b0;
                             c1_wire_half_q   <= 1'b0;
-                            c0_rd_inflight_q <= 5'd0;
-                            c1_rd_inflight_q <= 5'd0;
-                            s_u_done_seen_q  <= 1'b0;
-                            sys_start_tog    <= ~sys_start_tog;
+                            c0_rd_inflight_q  <= 5'd0;
+                            c1_rd_inflight_q  <= 5'd0;
+                            s_u_done_seen_q   <= 1'b0;
+                            abort_drain_cnt_q <= 4'd0;
+                            sys_start_tog     <= ~sys_start_tog;
                             s_state_q        <= i_cmd_stream_bypass ? S_WAIT_U : (i_cmd_dir ? S_C2H : S_H2C);
                         end
                     end
@@ -2055,7 +2132,20 @@ module pcie_7s_bm_dma_128 (
                             c1_done_zero_q <= 1'b1;
                     end
 
-                    if (s_u_done_seen_q && (o_err_bme_off || (c0_done_zero_q && c1_done_zero_q))) begin
+                    if (s_u_done_seen_q && o_err_cpl) begin
+                        if (!h2c_c0_rd_valid && !h2c_c1_rd_valid && !o_c0_dma_stb && !o_c1_dma_stb) begin
+                            if (abort_drain_cnt_q == 4'd15) begin
+                                sys_busy_q        <= 1'b0;
+                                o_done_sticky     <= 1'b1;
+                                abort_drain_cnt_q <= 4'd0;
+                                s_state_q         <= S_IDLE;
+                            end else begin
+                                abort_drain_cnt_q <= abort_drain_cnt_q + 4'd1;
+                            end
+                        end else begin
+                            abort_drain_cnt_q <= 4'd0;
+                        end
+                    end else if (s_u_done_seen_q && (o_err_bme_off || (c0_done_zero_q && c1_done_zero_q))) begin
                         sys_busy_q    <= 1'b0;
                         o_done_sticky <= 1'b1;
                         s_state_q     <= S_IDLE;

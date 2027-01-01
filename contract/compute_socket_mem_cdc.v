@@ -5,8 +5,9 @@
 // Uses a single shared pointer/CDC control plane across all 64-bit RAMB36E1 SDP slices
 // (0 RAM32M, 0 SRL). Supports 1 word/cycle zero-bubble streaming and exact skid safety.
 module sock_async_fifo_sdp #(
-    parameter integer N_SLICES = 1,
-    parameter integer ADDR_W   = 9
+    parameter integer N_SLICES      = 1,
+    parameter integer ADDR_W        = 9,
+    parameter integer EXTRA_OUT_REG = 0
 ) (
     input  wire                    wr_clk,
     input  wire                    wr_rst_n,
@@ -101,96 +102,192 @@ module sock_async_fifo_sdp #(
     reg            skid_valid_q = 1'b0;
 
     wire            mem_has_data  = (cons_bin_q != wptr_bin_r_q);
-    wire            s0_can_accept = !s0_valid_q || !skid_valid_q;
-    wire            mem_rd_en     = mem_has_data && s0_can_accept;
     wire            out_ready     = !o_rd_valid || i_rd_en;
     wire            out_fire      = o_rd_valid && i_rd_en;
     wire [ADDR_W:0] rptr_bin_p2   = rptr_bin_p1_q + {{ADDR_W{1'b0}}, 1'b1};
 
-    genvar gs;
-    generate
-        for (gs = 0; gs < N_SLICES; gs = gs + 1) begin : g_slice
-            (* ram_style = "block" *) reg [63:0] mem [0:DEPTH-1];
-            reg [63:0] dout_q      = 64'd0;
-            reg [63:0] sl_skid_q   = 64'd0;
-            reg [63:0] sl_out_q    = 64'd0;
-
-            always @(posedge wr_clk) begin
-                if (wr_fire)
-                    mem[wptr_bin_q[ADDR_W-1:0]] <= i_wr_data[64*gs +: 64];
-            end
-            always @(posedge rd_clk) begin
-                if (mem_rd_en)
-                    dout_q <= mem[cons_bin_q[ADDR_W-1:0]];
-                // Load skid payload whenever skid slot is empty (!skid_valid_q).
-                // sl_skid_q is only observed when skid_valid_q == 1'b1, cutting i_rd_en off the 512-FF CE cone.
-                if (!skid_valid_q)
-                    sl_skid_q <= dout_q;
-                // Load output payload whenever output is advancing (!o_rd_valid || i_rd_en).
-                // When neither skid_valid_q nor s0_valid_q is set, o_rd_valid <= 1'b0 so sl_out_q is unused.
-                if (out_ready)
-                    sl_out_q <= skid_valid_q ? sl_skid_q : dout_q;
-            end
-            assign o_rd_data[64*gs +: 64] = sl_out_q;
-        end
-    endgenerate
-
     (* keep = "true", KEEP = "TRUE" *) reg rd_rst_loc_q = 1'b1;
     always @(posedge rd_clk) rd_rst_loc_q <= !rd_rst_n;
 
-    always @(posedge rd_clk) begin
-        if (rd_rst_loc_q) begin
-            wptr_gray_r1   <= {(ADDR_W+1){1'b0}};
-            wptr_gray_r2   <= {(ADDR_W+1){1'b0}};
-            wptr_g4_r_q    <= {(ADDR_W+1){1'b0}};
-            wptr_bin_r_q   <= {(ADDR_W+1){1'b0}};
-            cons_bin_q     <= {(ADDR_W+1){1'b0}};
-            rptr_bin_q     <= {(ADDR_W+1){1'b0}};
-            rptr_gray_q    <= {(ADDR_W+1){1'b0}};
-            rptr_bin_p1_q  <= {{ADDR_W{1'b0}}, 1'b1};
-            rptr_gray_p1_q <= {{ADDR_W{1'b0}}, 1'b1};
-            s0_valid_q     <= 1'b0;
-            skid_valid_q   <= 1'b0;
-            o_rd_valid     <= 1'b0;
-        end else begin
-            wptr_gray_r1 <= wptr_gray_q;
-            wptr_gray_r2 <= wptr_gray_r1;
-            wptr_g4_r_q  <= wptr_gray_r2 ^ (wptr_gray_r2 >> 1) ^ (wptr_gray_r2 >> 2) ^ (wptr_gray_r2 >> 3);
-            wptr_bin_r_q <= wptr_g4_r_q ^ (wptr_g4_r_q >> 4) ^ (wptr_g4_r_q >> 8);
+    generate
+        if (EXTRA_OUT_REG == 0) begin : g_pipe3
+            wire s0_can_accept = !s0_valid_q || !skid_valid_q;
+            wire mem_rd_en     = mem_has_data && s0_can_accept;
 
-            if (out_fire) begin
-                rptr_bin_q     <= rptr_bin_p1_q;
-                rptr_gray_q    <= rptr_gray_p1_q;
-                rptr_bin_p1_q  <= rptr_bin_p2;
-                rptr_gray_p1_q <= rptr_bin_p2 ^ (rptr_bin_p2 >> 1);
+            genvar gs;
+            for (gs = 0; gs < N_SLICES; gs = gs + 1) begin : g_slice
+                (* ram_style = "block" *) reg [63:0] mem [0:DEPTH-1];
+                reg [63:0] dout_q      = 64'd0;
+                reg [63:0] sl_skid_q   = 64'd0;
+                reg [63:0] sl_out_q    = 64'd0;
+
+                always @(posedge wr_clk) begin
+                    if (wr_fire)
+                        mem[wptr_bin_q[ADDR_W-1:0]] <= i_wr_data[64*gs +: 64];
+                end
+                always @(posedge rd_clk) begin
+                    if (mem_rd_en)
+                        dout_q <= mem[cons_bin_q[ADDR_W-1:0]];
+                    // Load skid payload whenever skid slot is empty (!skid_valid_q).
+                    // sl_skid_q is only observed when skid_valid_q == 1'b1, cutting i_rd_en off the 512-FF CE cone.
+                    if (!skid_valid_q)
+                        sl_skid_q <= dout_q;
+                    // Load output payload whenever output is advancing (!o_rd_valid || i_rd_en).
+                    // When neither skid_valid_q nor s0_valid_q is set, o_rd_valid <= 1'b0 so sl_out_q is unused.
+                    if (out_ready)
+                        sl_out_q <= skid_valid_q ? sl_skid_q : dout_q;
+                end
+                assign o_rd_data[64*gs +: 64] = sl_out_q;
             end
 
-            if (mem_rd_en)
-                cons_bin_q <= cons_bin_q + {{ADDR_W{1'b0}}, 1'b1};
-
-            // Advance 3-slot pipeline cleanly
-            if (out_ready) begin
-                if (skid_valid_q) begin
-                    o_rd_valid   <= 1'b1;
-                    skid_valid_q <= 1'b0;
-                    s0_valid_q   <= mem_rd_en ? 1'b1 : s0_valid_q;
-                end else if (s0_valid_q) begin
-                    o_rd_valid <= 1'b1;
-                    s0_valid_q <= mem_rd_en;
+            always @(posedge rd_clk) begin
+                if (rd_rst_loc_q) begin
+                    wptr_gray_r1   <= {(ADDR_W+1){1'b0}};
+                    wptr_gray_r2   <= {(ADDR_W+1){1'b0}};
+                    wptr_g4_r_q    <= {(ADDR_W+1){1'b0}};
+                    wptr_bin_r_q   <= {(ADDR_W+1){1'b0}};
+                    cons_bin_q     <= {(ADDR_W+1){1'b0}};
+                    rptr_bin_q     <= {(ADDR_W+1){1'b0}};
+                    rptr_gray_q    <= {(ADDR_W+1){1'b0}};
+                    rptr_bin_p1_q  <= {{ADDR_W{1'b0}}, 1'b1};
+                    rptr_gray_p1_q <= {{ADDR_W{1'b0}}, 1'b1};
+                    s0_valid_q     <= 1'b0;
+                    skid_valid_q   <= 1'b0;
+                    o_rd_valid     <= 1'b0;
                 end else begin
-                    o_rd_valid <= 1'b0;
-                    s0_valid_q <= mem_rd_en;
+                    wptr_gray_r1 <= wptr_gray_q;
+                    wptr_gray_r2 <= wptr_gray_r1;
+                    wptr_g4_r_q  <= wptr_gray_r2 ^ (wptr_gray_r2 >> 1) ^ (wptr_gray_r2 >> 2) ^ (wptr_gray_r2 >> 3);
+                    wptr_bin_r_q <= wptr_g4_r_q ^ (wptr_g4_r_q >> 4) ^ (wptr_g4_r_q >> 8);
+
+                    if (out_fire) begin
+                        rptr_bin_q     <= rptr_bin_p1_q;
+                        rptr_gray_q    <= rptr_gray_p1_q;
+                        rptr_bin_p1_q  <= rptr_bin_p2;
+                        rptr_gray_p1_q <= rptr_bin_p2 ^ (rptr_bin_p2 >> 1);
+                    end
+
+                    if (mem_rd_en)
+                        cons_bin_q <= cons_bin_q + {{ADDR_W{1'b0}}, 1'b1};
+
+                    // Advance 3-slot pipeline cleanly
+                    if (out_ready) begin
+                        if (skid_valid_q) begin
+                            o_rd_valid   <= 1'b1;
+                            skid_valid_q <= 1'b0;
+                            s0_valid_q   <= mem_rd_en ? 1'b1 : s0_valid_q;
+                        end else if (s0_valid_q) begin
+                            o_rd_valid <= 1'b1;
+                            s0_valid_q <= mem_rd_en;
+                        end else begin
+                            o_rd_valid <= 1'b0;
+                            s0_valid_q <= mem_rd_en;
+                        end
+                    end else begin
+                        if (s0_valid_q && !skid_valid_q) begin
+                            skid_valid_q <= 1'b1;
+                            s0_valid_q   <= mem_rd_en;
+                        end else if (!s0_valid_q) begin
+                            s0_valid_q   <= mem_rd_en;
+                        end
+                    end
                 end
-            end else begin
-                if (s0_valid_q && !skid_valid_q) begin
-                    skid_valid_q <= 1'b1;
-                    s0_valid_q   <= mem_rd_en;
-                end else if (!s0_valid_q) begin
-                    s0_valid_q   <= mem_rd_en;
+            end
+        end else begin : g_pipe4
+            // 4-slot pipeline (s0 BRAM -> s1 fabric FDRE -> skid -> out) isolates BRAM Tcko (2.45 ns)
+            // without enabling DOA_REG on SDP BRAMs.
+            reg  s1_valid_q = 1'b0;
+            reg  s1_ready_q = 1'b1;
+            wire s0_ready   = !s1_valid_q || s1_ready_q;
+            wire mem_rd_en  = mem_has_data && (!s0_valid_q || s0_ready);
+            wire s0_fire    = s0_valid_q && s0_ready;
+            wire s1_fire    = s1_valid_q && s1_ready_q;
+
+            genvar gs;
+            for (gs = 0; gs < N_SLICES; gs = gs + 1) begin : g_slice
+                (* ram_style = "block" *) reg [63:0] mem [0:DEPTH-1];
+                reg [63:0] dout_q = 64'd0;
+                (* keep = "true", KEEP = "TRUE" *) reg [63:0] sl_skid_q = 64'd0;
+                (* keep = "true", KEEP = "TRUE" *) reg [63:0] sl_out_q  = 64'd0;
+
+                always @(posedge wr_clk) begin
+                    if (wr_fire)
+                        mem[wptr_bin_q[ADDR_W-1:0]] <= i_wr_data[64*gs +: 64];
+                end
+                (* keep = "true", KEEP = "TRUE" *) wire [63:0] br_raw_w = dout_q;
+                (* keep = "true", KEEP = "TRUE" *) reg  [63:0] s1_dout_q = 64'd0;
+                always @(posedge rd_clk) begin
+                    if (mem_rd_en)
+                        dout_q <= mem[cons_bin_q[ADDR_W-1:0]];
+                    if (s0_fire)
+                        s1_dout_q <= br_raw_w;
+                    if (!skid_valid_q)
+                        sl_skid_q <= s1_dout_q;
+                    if (out_ready)
+                        sl_out_q <= skid_valid_q ? sl_skid_q : s1_dout_q;
+                end
+                assign o_rd_data[64*gs +: 64] = sl_out_q;
+            end
+
+            always @(posedge rd_clk) begin
+                if (rd_rst_loc_q) begin
+                    wptr_gray_r1   <= {(ADDR_W+1){1'b0}};
+                    wptr_gray_r2   <= {(ADDR_W+1){1'b0}};
+                    wptr_g4_r_q    <= {(ADDR_W+1){1'b0}};
+                    wptr_bin_r_q   <= {(ADDR_W+1){1'b0}};
+                    cons_bin_q     <= {(ADDR_W+1){1'b0}};
+                    rptr_bin_q     <= {(ADDR_W+1){1'b0}};
+                    rptr_gray_q    <= {(ADDR_W+1){1'b0}};
+                    rptr_bin_p1_q  <= {{ADDR_W{1'b0}}, 1'b1};
+                    rptr_gray_p1_q <= {{ADDR_W{1'b0}}, 1'b1};
+                    s0_valid_q     <= 1'b0;
+                    s1_valid_q     <= 1'b0;
+                    skid_valid_q   <= 1'b0;
+                    s1_ready_q     <= 1'b1;
+                    o_rd_valid     <= 1'b0;
+                end else begin
+                    wptr_gray_r1 <= wptr_gray_q;
+                    wptr_gray_r2 <= wptr_gray_r1;
+                    wptr_g4_r_q  <= wptr_gray_r2 ^ (wptr_gray_r2 >> 1) ^ (wptr_gray_r2 >> 2) ^ (wptr_gray_r2 >> 3);
+                    wptr_bin_r_q <= wptr_g4_r_q ^ (wptr_g4_r_q >> 4) ^ (wptr_g4_r_q >> 8);
+
+                    if (out_fire) begin
+                        rptr_bin_q     <= rptr_bin_p1_q;
+                        rptr_gray_q    <= rptr_gray_p1_q;
+                        rptr_bin_p1_q  <= rptr_bin_p2;
+                        rptr_gray_p1_q <= rptr_bin_p2 ^ (rptr_bin_p2 >> 1);
+                    end
+
+                    if (mem_rd_en)
+                        cons_bin_q <= cons_bin_q + {{ADDR_W{1'b0}}, 1'b1};
+
+                    if (mem_rd_en)
+                        s0_valid_q <= 1'b1;
+                    else if (s0_ready)
+                        s0_valid_q <= 1'b0;
+
+                    if (s0_fire)
+                        s1_valid_q <= 1'b1;
+                    else if (s1_ready_q)
+                        s1_valid_q <= 1'b0;
+
+                    if (skid_valid_q) begin
+                        if (i_rd_en) begin
+                            skid_valid_q <= 1'b0;
+                            s1_ready_q   <= 1'b1;
+                        end
+                    end else if (o_rd_valid && !i_rd_en) begin
+                        if (s1_fire) begin
+                            skid_valid_q <= 1'b1;
+                            s1_ready_q   <= 1'b0;
+                        end
+                    end else begin
+                        o_rd_valid <= s1_fire;
+                    end
                 end
             end
         end
-    end
+    endgenerate
 endmodule
 
 // Compute Socket v1 - Native 512-bit ECC DDR3 Burst Async CDC Bridge (comp_clk <-> sys_clk)
@@ -390,7 +487,7 @@ module compute_socket_mem_cdc #(
             );
 
             // 8 x RAMB36E1 SDP (512b x 512): Read-Return FIFO (sys_clk -> comp_clk)
-            sock_async_fifo_sdp #(.N_SLICES(8), .ADDR_W(9)) u_rdata_fifo (
+            sock_async_fifo_sdp #(.N_SLICES(8), .ADDR_W(9), .EXTRA_OUT_REG(1)) u_rdata_fifo (
                 .wr_clk     (sys_clk),
                 .wr_rst_n   (fifo_sys_rst_n),
                 .i_wr_en    (i_sys_rd_valid),

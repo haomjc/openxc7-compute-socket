@@ -101,6 +101,11 @@ run_sim "
     shell_v5/rtl/dma_desc_queue.v shell_v5/rtl/pcie_7s_bm_dma_128.v shell_v5/sim/tb_dma_desc_queue.v
   vvp '${SIM_OUT}/dma_desc_queue.vvp'
 
+  echo '--- External PCIe Split-CplD 16-tag x 512B MRd + Protocol Hardening ---'
+  iverilog -g2012 -Icontract -s tb_pcie_dma_ext_cpld -o '${SIM_OUT}/pcie_dma_ext_cpld.vvp' \
+    shell_v5/rtl/axis128_250_to_256_125_bridge.v shell_v5/rtl/pcie_7s_bm_dma_128.v shell_v5/sim/tb_pcie_dma_ext_cpld.v
+  vvp '${SIM_OUT}/pcie_dma_ext_cpld.vvp'
+
   echo '--- Socket v2 Memory Arbiter ---'
   iverilog -g2012 -Isocket_v2/rtl -s tb_socket_v2_mem_arb -o '${SIM_OUT}/v2_mem_arb.vvp' \
     socket_v2/rtl/socket_v2_mem_arb.v socket_v2/sim/tb_socket_v2_mem_arb.v

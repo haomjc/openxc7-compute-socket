@@ -39,17 +39,29 @@ Tested on **`combo_3k_v2`** (3 concurrent kernels, `96 DSP48E1`, `95 RAMB36E1`, 
 
 ### `axi4_mo_dma_512_v1` (SV-2023 `read_slang`, `KERNEL_ID=0x00050100`)
 
-Multi-outstanding AXI4-512 dual-channel benchmark (`axi_len=15`, `clk=200 MHz`, `mps=128 B`, `88 RAMB36E1`, `8 RAMB18E1`, `0 DSP48E1`, `0 SRL`):
+Multi-outstanding AXI4-512 dual-channel benchmark (`axi_len=15`, `clk=200 MHz`, `88 RAMB36E1`, `8 RAMB18E1`, `0 DSP48E1`, `0 SRL`, `u_rdata_fifo` `EXTRA_OUT_REG=1` with `DOA_REG=0`):
 
 | Metric | Measured Result |
 | --- | --- |
-| Physical clock closure (`nextpnr-himbaechel`) | **All Stage 2 gates PASS** (`clk200_0_bufg=205.63 MHz`, `user_clk_out=283.13 MHz`, `dma_clk_125m=160.85 MHz`, `controller_clk=131.48 MHz`, `clk200_1_bufg=341.18 MHz`) |
-| Pure-PCIe Update-Slot (`0x0180_0000`) flash | **222.14 s** (Golden Slot & Barrier 1 untouched, CRC32C verified) |
-| Zero-JTAG `ICAPE2` MultiBoot relink | **3.51 s** (`VENDOR=0x4F50454E`, `KID=0x00050100`) |
-| Mode 0 (`CH0 -> CH1`, 2 MiB, `MAX_OUT=1 -> 16`) | **2.19 -> 4.06 GB/s** (**1.85×** speedup; saturates at `MO=4`, `0` mismatches) |
-| Mode 1 (`CH0 -> CH0`, 2 MiB, `MAX_OUT=8`) | **2.01 GB/s** one-way (`0` mismatches) |
-| Mode 2 (`CH0 + CH1` parallel read-sum, 2 MiB/ch) | **8.13 GB/s** aggregate (**2.00×** scaling vs single channel) |
-| Dual-channel DDR3 ECC & thermal | **0 SEC / 0 DED**, `LM73 = 41.75 °C` (`soft_rst` recovery PASS) |
+| Physical clock closure (`nextpnr-himbaechel`, v5 `seed=8`) | `clk200_0_bufg=200.96 MHz`, `user_clk_out=293.17 MHz` (PASS @ `289.86`), `dma_clk_125m=131.08 MHz`, `controller_clk=129.28 MHz` (PASS @ `114.94`), `clk200_1_bufg=395.88 MHz` |
+| Pure-PCIe Update-Slot (`0x0180_0000`) flash | **225.47 s** (v4: 222.14 s; Golden Slot & Barrier 1 untouched, CRC32C `0x9EBB71EA` verified) |
+| Zero-JTAG `ICAPE2` MultiBoot relink | **3.51 s** (`VENDOR=0x4F50454E`, `KID=0x00050100`, `ddr3_status=0xFE310000`) |
+| Mode 0 (`CH0 -> CH1`, 1–4 MiB, `MAX_OUT=1 -> 16`) | **2.13 -> 4.07 GB/s** one-way / **8.13 GB/s** aggregate (`4m_mo16_4kb`, `0` mismatches; `1m_mo1_64b`: `0.28 GB/s`) |
+| Mode 1 (`CH0 -> CH0`, 256 KiB / 2 MiB, `MAX_OUT=8`) | **3.89 GB/s** agg (256 KiB) / **2.01 GB/s** one-way (2 MiB, `0` mismatches) |
+| Mode 2 (`CH0 + CH1` parallel read-sum, 8 MiB total) | **8.13 GB/s** aggregate (`0` mismatches, `peak(c0=13, c1=13)` @ 4 KiB bursts / `16,16` @ 1 KiB) |
+| Dual-channel DDR3 ECC & thermal | **0 SEC / 0 DED**, `LM73 = 40.25–40.50 °C` (`soft_rst` recovery PASS) |
+
+### PCIe Gen2 x8 H2C/C2H DMA A/B Progression (`pcie_7s_bm_dma_128.v`)
+
+Measured on live silicon (`YPCB-00338-1P1`, `XC7K480T-2`, 2 MiB unless noted, `0` mismatches, `0` ECC):
+
+| Stage | `DCMD` (`MPS` / `MRRS`) | CH0 H2C / C2H | Dual `chsel=2` H2C / C2H | Wire-Only H2C / C2H | Notes |
+| --- | --- | --- | --- | --- | --- |
+| 128 B-chunked baseline (`256 KiB`, 2,048 cmds) | `0x2810` (`128 B` / `512 B`) | **0.161** / 2.109 GB/s | — | — | Host wall: `0.0028 GB/s` (`94.8 ms`) |
+| v4 Rank 0 unchunked (`128 B MRd`) | `0x2810` (`128 B` / `512 B`) | 2.050 / 2.114 GB/s (peak `2.349` @ 16 KiB) | 2.586 / 3.189 GB/s | 2.492 / 3.196 GB/s | `16.1×` H2C dual vs 128 B baseline |
+| **v5 Rank 1+2+3a (`16-tag × 512 B MRd`)** | `0x2030` (`256 B` / `512 B`) | 2.049 / 2.114 GB/s (peak **`2.813`** @ 16 KiB) | **`3.523`** / **`3.552`** GB/s (`2.838` wall) | **`3.523`** / **`3.555`** GB/s | **`22.0×`** H2C dual vs baseline; 4 KiB crossing (`0x1E80`) 6/6 PASS (`3.368 GB/s` @ 64 KiB `chsel=2`) |
+
+> **Warm `ICAPE2` MultiBoot `cfg_dcommand` caveat**: On cold boot / BIOS enumeration, both Root Port and Endpoint negotiate `DCMD=0x00002030` (`MPS=256 B`, `NoSnoop=0`, `MRRS=512 B`, `RO=1`), where v5 passes 231/231 trials (26/26 A/B + 140/140 repeat + 65/65 burst map) and uploads 4 MiB in ~9 ms (`0.009 s`). Immediately after a live `ICAPE2` MultiBoot reload without OS re-enumeration, the `PCIE_2_1` Endpoint `Device Control` resets to `0x00002810` (`MPS=128 B`, `NoSnoop=1`, `MRRS=512 B`, `RO=1`) while the Root Port stays at `MPS=256 B`; issuing `MRd > 128 B` or concurrent `256 B` `MRd`s during that `MPS` mismatch triggers timeouts/errors until `Device Control` is restored or the host reboots.
 
 ## Quick Start
 
