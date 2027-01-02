@@ -7,6 +7,7 @@ All original files in this repository (`contract/`, `socket_v2/`, `tools/`, `hos
 | Path | Upstream Project | License | Notes |
 | --- | --- | --- | --- |
 | `third_party/opentpu/` | [`FeSens/openTPU`](https://github.com/FeSens/openTPU) | **Apache-2.0** | `otpu_tech_dsp_generic.sv`, `otpu_tech_dsp_xilinx7.sv`, verbatim `LICENSE` and `NOTICE` included. Used by `kernels/opentpu_mxu_v1/`. |
+| `kernels/riscv_vex_v1/VexRiscv_Full.v` | [`SpinalHDL/VexRiscv`](https://github.com/SpinalHDL/VexRiscv) (`8542a578`, generated with SpinalHDL v1.9.4 `27001855`) | **MIT** | Generated RV32IM Wishbone CPU Verilog (`VexRiscv`), used by `kernels/riscv_vex_v1/`. |
 
 ## Optional External IP (Not Committed to This Repository)
 

@@ -1,0 +1,36 @@
+{
+  "name": "pr_mve_b",
+  "version": "1.0.0",
+  "license": "MIT",
+  "vendor_id": "0x4F50454E",
+  "kernel_id": "0xD0B00002",
+  "enable_ch0": false,
+  "enable_ch1": false,
+  "enable_axis": false,
+  "target_clk_mhz": 200.0,
+  "dpr_mode": true,
+  "pr_window": [
+    98,
+    209,
+    114,
+    259
+  ],
+  "rtl_files": [
+    "pr_mve_b.v"
+  ],
+  "description": "Minimal pure-logic DPR MVE Kernel B (step +7, 0 BRAM, 0 DSP48E1).",
+  "floorplan": {
+    "x0": 54,
+    "y0": 150,
+    "x1": 69,
+    "y1": 199,
+    "min_factor": 1.5
+  },
+  "csr_region": {
+    "x0": 49,
+    "y0": 200,
+    "x1": 87,
+    "y1": 255,
+    "min_factor": 2.0
+  }
+}

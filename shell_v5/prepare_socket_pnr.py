@@ -955,6 +955,8 @@ def main() -> int:
         for cn_i, cv_i in list(cells.items()):
             if cv_i["type"] not in FF_TYPES:
                 continue
+            if "u_pr_decoupler" in cn_i:
+                continue
             cbit_bs = cv_i["connections"].get("C", [])
             cbit_i = cbit_bs[0] if cbit_bs and isinstance(cbit_bs[0], int) else -1
             if cbit_i not in (uclk_bit, d125_bit, ctrl_bit, d0_bit, comp_bit):
@@ -972,6 +974,8 @@ def main() -> int:
             if not is_sock_sync_rst and any(a in cv_i.get("attributes", {}) for a in FORBID_ATTRS):
                 continue
             sk = sinks_by_bit.get(qb, [])
+            if ("u_compute_zone" not in cn_i) and any("u_compute_zone" in scn for scn, _, _, _ in sk):
+                continue
             if is_sock_sync_rst:
                 elig = [
                     (owner_hint.get(scn, "other"), scn, spn, idx)

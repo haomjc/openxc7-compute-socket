@@ -1,0 +1,56 @@
+{
+  "name": "riscv_vex_v1",
+  "version": "1.0.0",
+  "license": "MIT",
+  "vendor_id": "0x4F50454E",
+  "kernel_id": "0x52563332",
+  "enable_ch0": true,
+  "enable_ch1": false,
+  "enable_axis": false,
+  "target_clk_mhz": 100.0,
+  "rtl_files": [
+    "../../contract/wb32_to_native512_rmw_bridge.v",
+    "VexRiscv_Full.v",
+    "riscv_bar0_console_clint.v",
+    "compute_kernel_top.v"
+  ],
+  "description": "RV32IM VexRiscv_Full Compute Socket v1 kernel executing C firmware from CH0 ECC DDR3 via wb32_to_native512_rmw_bridge, with BAR0 console FIFOs and CLINT.",
+  "floorplan": {
+    "x0": 33,
+    "y0": 150,
+    "x1": 87,
+    "y1": 259,
+    "min_factor": 1.5
+  },
+  "csr_region": {
+    "x0": 88,
+    "y0": 85,
+    "x1": 113,
+    "y1": 174,
+    "min_factor": 2.0
+  },
+  "ch0_region": {
+    "x0": 0,
+    "y0": 20,
+    "x1": 63,
+    "y1": 149,
+    "min_factor": 2.2
+  },
+  "ch0_bram_region": {
+    "bx": [1, 2],
+    "sy0": 35,
+    "sy1": 104,
+    "min_sites": 16
+  },
+  "bram_region": {
+    "bx": [4, 5, 6],
+    "sy0": 140,
+    "sy1": 250
+  },
+  "dsp_region": {
+    "dx0": 2,
+    "dy0": 52,
+    "dx1": 5,
+    "dy1": 79
+  }
+}

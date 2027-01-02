@@ -15,6 +15,10 @@ for k in anchor_v1 vec_mac_512_v1 axi4_shim_demo_v1 stream_xform_256_v1 opentpu_
   python3 "${TOOLS}/compose_soc.py" "${ROOT}/kernels/${k}/kernel.json" --out-dir "${GEN}/${k}"
   python3 -m py_compile "${GEN}/${k}/pre_place_socket_gen.py"
 done
+for k in pr_mve_a pr_mve_b riscv_vex_v1; do
+  python3 "${TOOLS}/compose_soc.py" "${ROOT}/kernels/${k}/manifest.json" --out-dir "${GEN}/${k}"
+  python3 -m py_compile "${GEN}/${k}/pre_place_socket_gen.py"
+done
 python3 "${ROOT}/socket_v2/tools/compose_multi_soc.py" \
   "${ROOT}/kernels/combo_3k_v2/multi_kernel.json" --out-dir "${GEN}/combo_3k_v2"
 python3 -m py_compile "${GEN}/combo_3k_v2/pre_place_socket_gen.py"
@@ -101,7 +105,7 @@ run_sim "
     shell_v5/rtl/dma_desc_queue.v shell_v5/rtl/pcie_7s_bm_dma_128.v shell_v5/sim/tb_dma_desc_queue.v
   vvp '${SIM_OUT}/dma_desc_queue.vvp'
 
-  echo '--- External PCIe Split-CplD 16-tag x 512B MRd + Protocol Hardening ---'
+  echo '--- External PCIe Split-CplD 16-tag x 512B MRd + MPS=128B Fallback (8 tests) ---'
   iverilog -g2012 -Icontract -s tb_pcie_dma_ext_cpld -o '${SIM_OUT}/pcie_dma_ext_cpld.vvp' \
     shell_v5/rtl/axis128_250_to_256_125_bridge.v shell_v5/rtl/pcie_7s_bm_dma_128.v shell_v5/sim/tb_pcie_dma_ext_cpld.v
   vvp '${SIM_OUT}/pcie_dma_ext_cpld.vvp'
@@ -127,6 +131,34 @@ run_sim "
   iverilog -g2012 -Icontract -s tb_axi4_512_mo_bridge -o '${SIM_OUT}/axi4_mo_brg.vvp' \
     contract/axi4_512_mo_bridge.v shell_v5/sim/tb_axi4_512_mo_bridge.v
   vvp '${SIM_OUT}/axi4_mo_brg.vvp'
+
+  echo '--- PCIe Device Control Restore ---'
+  iverilog -g2012 -Wall -s tb_pcie_cfg_dcmd_restore -o '${SIM_OUT}/pcie_cfg_dcmd_restore.vvp' \
+    shell_v5/rtl/pcie_cfg_dcmd_restore.v shell_v5/sim/tb_pcie_cfg_dcmd_restore.v
+  vvp '${SIM_OUT}/pcie_cfg_dcmd_restore.vvp'
+
+  echo '--- ICAPE2 DPR Controller & Hardware Firewall ---'
+  iverilog -g2012 -Wall -s tb_icap_dpr_ctrl -o '${SIM_OUT}/icap_dpr_ctrl.vvp' \
+    shell_v5/rtl/icap_dpr_ctrl.v shell_v5/sim/tb_icap_dpr_ctrl.v
+  vvp '${SIM_OUT}/icap_dpr_ctrl.vvp'
+
+  echo '--- PR Boundary Decoupler ---'
+  iverilog -g2012 -Wall -s tb_pr_decoupler -o '${SIM_OUT}/pr_decoupler.vvp' \
+    contract/pr_decoupler.v shell_v5/sim/tb_pr_decoupler.v
+  vvp '${SIM_OUT}/pr_decoupler.vvp'
+
+  echo '--- Wishbone-32 <-> Native-512 RMW Bridge ---'
+  iverilog -g2012 -Wall -s tb_wb32_to_native512_rmw_bridge -o '${SIM_OUT}/wb32_rmw.vvp' \
+    contract/wb32_to_native512_rmw_bridge.v shell_v5/sim/tb_wb32_to_native512_rmw_bridge.v
+  vvp '${SIM_OUT}/wb32_rmw.vvp'
+
+  echo '--- RV32IM VexRiscv_Full Compute Socket Kernel (riscv_vex_v1) ---'
+  iverilog -g2012 -Icontract -s tb_riscv_vex_v1 -o '${SIM_OUT}/riscv_vex_v1.vvp' \
+    contract/compute_socket_csr_cdc.v contract/compute_socket_mem_cdc.v contract/compute_socket_axis_cdc.v \
+    contract/shell_bfm.v contract/wb32_to_native512_rmw_bridge.v \
+    kernels/riscv_vex_v1/VexRiscv_Full.v kernels/riscv_vex_v1/riscv_bar0_console_clint.v \
+    kernels/riscv_vex_v1/compute_kernel_top.v shell_v5/sim/tb_riscv_vex_v1.v
+  vvp '${SIM_OUT}/riscv_vex_v1.vvp'
 "
 
 if command -v make >/dev/null 2>&1 && command -v g++ >/dev/null 2>&1; then

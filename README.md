@@ -22,6 +22,8 @@ Open-source **4-plane compute socket contract (v1)** and **multi-kernel concurre
   - `opentpu_mxu_v1` (4×8 systolic `INT8` MXU adapted from [`FeSens/openTPU`](https://github.com/FeSens/openTPU), 32 `DSP48E1`, Apache-2.0)
   - `axi4_mo_dma_512_v1` (SystemVerilog-2023 `read_slang` dual-channel multi-outstanding AXI4-512 streaming DMA engine over reusable `contract/axi4_512_mo_bridge.v`, MIT)
   - `combo_3k_v2` (concurrent 3-kernel Socket v2 reference combo: `vec_mac_512_v1` + `stream_xform_256_v1` + `opentpu_mxu_v1`)
+  - `pr_mve_a` / `pr_mve_b` (minimal pure-logic DPR kernels, `step=+1` / `step=+7`, `0` BRAM, `0` DSP48E1, MIT)
+  - `riscv_vex_v1` (RV32IM `VexRiscv` CPU kernel executing C firmware from CH0 ECC DDR3 via `contract/wb32_to_native512_rmw_bridge.v`, with BAR0 console FIFOs and CLINT, MIT)
 - **[`host/`](host/README.md)** — Vendor-neutral Win32 BAR0/DMA transport interface, pure-PCIe BPI flash + MultiBoot tool, and live-silicon HIL verification scripts.
 
 ## Verified Live Silicon Results (`YPCB-00338-1P1` / `XC7K480T-2`)
@@ -61,7 +63,19 @@ Measured on live silicon (`YPCB-00338-1P1`, `XC7K480T-2`, 2 MiB unless noted, `0
 | v4 Rank 0 unchunked (`128 B MRd`) | `0x2810` (`128 B` / `512 B`) | 2.050 / 2.114 GB/s (peak `2.349` @ 16 KiB) | 2.586 / 3.189 GB/s | 2.492 / 3.196 GB/s | `16.1×` H2C dual vs 128 B baseline |
 | **v5 Rank 1+2+3a (`16-tag × 512 B MRd`)** | `0x2030` (`256 B` / `512 B`) | 2.049 / 2.114 GB/s (peak **`2.813`** @ 16 KiB) | **`3.523`** / **`3.552`** GB/s (`2.838` wall) | **`3.523`** / **`3.555`** GB/s | **`22.0×`** H2C dual vs baseline; 4 KiB crossing (`0x1E80`) 6/6 PASS (`3.368 GB/s` @ 64 KiB `chsel=2`) |
 
-> **Warm `ICAPE2` MultiBoot `cfg_dcommand` caveat**: On cold boot / BIOS enumeration, both Root Port and Endpoint negotiate `DCMD=0x00002030` (`MPS=256 B`, `NoSnoop=0`, `MRRS=512 B`, `RO=1`), where v5 passes 231/231 trials (26/26 A/B + 140/140 repeat + 65/65 burst map) and uploads 4 MiB in ~9 ms (`0.009 s`). Immediately after a live `ICAPE2` MultiBoot reload without OS re-enumeration, the `PCIE_2_1` Endpoint `Device Control` resets to `0x00002810` (`MPS=128 B`, `NoSnoop=1`, `MRRS=512 B`, `RO=1`) while the Root Port stays at `MPS=256 B`; issuing `MRd > 128 B` or concurrent `256 B` `MRd`s during that `MPS` mismatch triggers timeouts/errors until `Device Control` is restored or the host reboots.
+> **Warm `ICAPE2` MultiBoot `cfg_dcommand` caveat & Track 2 fix**: On cold boot / BIOS enumeration, both Root Port and Endpoint negotiate `DCMD=0x00002030` (`MPS=256 B`, `NoSnoop=0`, `MRRS=512 B`, `RO=1`). After a live `ICAPE2` MultiBoot reload without OS re-enumeration, the `PCIE_2_1` Endpoint `Device Control` resets to `0x00002810` (`MPS=128 B`). `pcie_7s_bm_dma_128.v` now clamps `MRd <= 128 B` when `!u_mps_256_q`, and standalone `shell_v5/rtl/pcie_cfg_dcmd_restore.v` restores `cfg_dcommand` (`0x2810 -> 0x2030`) via UG477 `cfg_mgmt_*` (note: top-level `ypcb_pcie_x8_dual_ddr3_socket_top.v` / `joint_soc_csr.v` wiring awaits `cfg_mgmt_*` port exposure in the pinned external `pcie_7x` repo).
+
+### Live Silicon Dynamic Partial Reconfiguration (`XC7K480T-2`, `pr_mve_a` ↔ `pr_mve_b`)
+
+Verified end-to-end over PCIe with zero JTAG using `shell_v5/rtl/icap_dpr_ctrl.v`, `contract/pr_decoupler.v`, `shell_v5/rtl/pcie_cfg_dcmd_restore.v`, and `tools/gen_partial_bit.py` (candidates surveyed in `docs/large_pr_window_candidates.json`):
+
+| Metric | Measured Result |
+| --- | --- |
+| `ICAPE2` site & PR window | `CFG_CENTER_MID_X61Y188.ICAP.IN_USE`, `pr_window=[98, 209, 114, 259]` (`half=1, row=0, col=38..45`, `0x0200982D`) |
+| Track 2 `DCMD` fallback & restore | `MPS=128 B` fallback PASS; `0x2810 -> 0x2030` (`status=0x5A3C0005`), **4 MiB** DMA verified, `0` ECC |
+| `ICAPE2` readback & hardware firewall | `IDCODE=0x23751093` (rev 2), `STAT=0x06107AFC`; out-of-window `FAR` & `IPROG` blocked (`fw_blocked=true`) |
+| Live A ↔ B DPR swaps | **10 / 10 PASS** (`29,231` words / `427.25–443.69 ms` per swap, `KID=0xD0A00001` `step=+1` ↔ `0xD0B00002` `step=+7`, `CH0+CH1` 1 MiB persistence PASS, `0` ECC, `LM73 = 39.75–40.0 °C`) |
+| Mid-row `FDRI` flush finding | **`FLUSH_FRAMES=1`** (`101` words): commits `COL_MAX/last_minor` without overwriting live static `COL_MAX+1/minor=0` (use 2 frames only at row boundaries) |
 
 ## Quick Start
 
@@ -73,7 +87,7 @@ Runs completely offline using only Python 3 and Icarus Verilog (`iverilog` + `vv
 ./shell_v5/build_soc_v5_socket.sh --sim-only
 ```
 
-This composes all 5 single-kernel manifests plus `combo_3k_v2`, syntax-checks generated `pre_place` scripts, and executes all 10 self-checking simulation suites (`tb_socket_bfm` × 5, `tb_soc_v5_socket`, `tb_dma_stream_bypass`, `tb_opentpu_mxu`, `tb_socket_v2_mem_arb`, `tb_socket_v2_combo`).
+This composes all single-kernel manifests (`kernel.json` and `manifest.json`, including `pr_mve_a`, `pr_mve_b`, and `riscv_vex_v1`) plus `combo_3k_v2`, syntax-checks generated `pre_place` scripts, and executes all standalone Icarus Verilog simulation suites (including `tb_pcie_dma_ext_cpld` 8/8, `tb_pcie_cfg_dcmd_restore`, `tb_icap_dpr_ctrl`, `tb_pr_decoupler`, `tb_wb32_to_native512_rmw_bridge`, and `tb_riscv_vex_v1`).
 
 ### 2. Full `XC7K480T` Synthesis, PnR & Bitstream Build
 

@@ -5,7 +5,9 @@
 // Wires REAL axis128_250_to_256_125_bridge + REAL pcie_7s_bm_dma_128 #(.CPL_WDOG_BITS(12))
 // + dual-channel 128b x 4-beat DDR3 stubs + 250 MHz PCIe Root Complex BFM.
 // Covers:
-//   1) MPS=128B, MRRS=512B -> 512B MRds, out-of-order 64B RCB split CplDs across 16 tags (CH0/CH1/DUAL)
+//   1) MPS=256B, MRRS=512B -> 512B MRds, out-of-order 64B RCB split CplDs across 16 tags (CH0/CH1/DUAL)
+//   7) MPS=128B, MRRS=512B (0x2810) -> safe fallback MRd <= 128B (32 DW), 0 errs, 0 mismatches
+//   8) MPS=256B, MRRS=512B (0x2030) -> MRd == 512B (128 DW), 0 errs, 0 mismatches
 //   2) 4 KiB page boundary crossing (host_addr=0x1E80, 1024 B)
 //   3) Non-SC UR completion abort + clean post-abort recovery
 //   4) Lower_Address mismatch rejection & abort + clean post-abort recovery
@@ -35,10 +37,10 @@ module tb_pcie_dma_ext_cpld;
     reg rst_125_n = 1'b0;
     reg sys_rst_n = 1'b0;
 
-    // PCIe config (MPS=128B [7:5]=000, MRRS=512B [14:12]=010, ExtTag=0 [8]=0)
+    // PCIe config default for Tests 1-6 (MPS=256B [7:5]=001, MRRS=512B [14:12]=010, ExtTag=0 [8]=0)
     reg [15:0] cfg_req_id   = 16'h0100;
     reg        cfg_bme      = 1'b1;
-    reg [15:0] cfg_dcommand = 16'h2810;
+    reg [15:0] cfg_dcommand = 16'h2030;
 
     // 250 MHz PCIe RX (RC -> Bridge -> DMA/BAR0)
     reg  [127:0] pcie_rx_tdata  = 128'd0;
@@ -256,7 +258,10 @@ module tb_pcie_dma_ext_cpld;
     reg [31:0] host_mem [0:8191]; // 32 KiB host memory (dword addressed)
 
     integer    mrd_count = 0;
+    integer    min_mrd_dw = 0;
     integer    max_mrd_dw = 0;
+    integer    mrd_gt32_cnt = 0;
+    integer    mrd_eq128_cnt = 0;
     integer    page_cross_errs = 0;
     integer    bar0_tx_seen = 0;
     integer    bar0_rx_seen = 0;
@@ -318,7 +323,10 @@ module tb_pcie_dma_ext_cpld;
             rq_w <= 0; rq_r <= 0; rq_cnt <= 0;
             sq_w <= 0; sq_r <= 0; sq_cnt <= 0;
             mrd_count <= 0;
+            min_mrd_dw <= 0;
             max_mrd_dw <= 0;
+            mrd_gt32_cnt <= 0;
+            mrd_eq128_cnt <= 0;
             page_cross_errs <= 0;
             bar0_tx_seen <= 0;
         end else begin
@@ -329,8 +337,14 @@ module tb_pcie_dma_ext_cpld;
                     tmp_tag  = pcie_tx_tdata[47:40];
                     tmp_addr = (pcie_tx_tdata[30:24] == FT_MRD64) ? pcie_tx_tdata[127:96] : pcie_tx_tdata[95:64];
                     mrd_count <= mrd_count + 1;
+                    if (min_mrd_dw == 0 || tmp_ldw < min_mrd_dw)
+                        min_mrd_dw <= tmp_ldw;
                     if (tmp_ldw > max_mrd_dw)
                         max_mrd_dw <= tmp_ldw;
+                    if (tmp_ldw == 10'd0 || tmp_ldw > 10'd32)
+                        mrd_gt32_cnt <= mrd_gt32_cnt + 1;
+                    if (tmp_ldw == 10'd128)
+                        mrd_eq128_cnt <= mrd_eq128_cnt + 1;
                     if (((tmp_addr & 32'hFFF) + (tmp_ldw * 4)) > 32'h1000) begin
                         page_cross_errs <= page_cross_errs + 1;
                         $display("ERR: 4 KiB page cross addr=0x%08X len_dw=%0d", tmp_addr, tmp_ldw);
@@ -519,7 +533,10 @@ module tb_pcie_dma_ext_cpld;
             sq_w = 0; sq_r = 0; sq_cnt = 0;
             rc_busy_wait = 0;
             mrd_count = 0;
+            min_mrd_dw = 0;
             max_mrd_dw = 0;
+            mrd_gt32_cnt = 0;
+            mrd_eq128_cnt = 0;
             page_cross_errs = 0;
         end
     endtask
@@ -613,7 +630,7 @@ module tb_pcie_dma_ext_cpld;
         sys_rst_n = 1'b1;
         repeat (32) @(posedge clk_125);
 
-        // TEST 1: MPS=128B, MRRS=512B -> verify 128-DW MRds + 64B RCB split CplDs on CH0/CH1/DUAL (8 KiB)
+        // TEST 1: MPS=256B, MRRS=512B -> verify 128-DW MRds + 64B RCB split CplDs on CH0/CH1/DUAL (8 KiB)
         clear_rc_queues();
         run_h2c(2'd0, 32'h0000_0000, 25'd0, 24'd8192, 0, 50000, "T1_CH0_8K");
         if (max_mrd_dw != 128) begin
@@ -708,7 +725,35 @@ module tb_pcie_dma_ext_cpld;
         $display("PASS [6] Concurrent BAR0 (tx=%0d, rx=%0d) + TX backpressure during 16-tag x 512B H2C",
                  bar0_tx_seen, bar0_rx_seen);
 
-        $display("PASS tb_pcie_dma_ext_cpld (ALL 6 TRACK 1 TESTS PASSED)");
+        // TEST 7: MPS=128B, MRRS=512B (0x2810) -> safe fallback clamps every MRd <= 32 DW (128 B)
+        cfg_dcommand = 16'h2810;
+        repeat (16) @(posedge clk_125);
+        clear_rc_queues();
+        run_h2c(2'd0, 32'h0000_1000, 25'd440, 24'd2048, 0, 30000, "T7_MPS128_2K");
+        if (mrd_count == 0 || mrd_gt32_cnt != 0 || max_mrd_dw > 32 || page_cross_errs != 0 || dma_err_cnt != 0) begin
+            $display("FATAL [7] mrd_cnt=%0d gt32=%0d max_dw=%0d page_err=%0d dma_err_cnt=%0d",
+                     mrd_count, mrd_gt32_cnt, max_mrd_dw, page_cross_errs, dma_err_cnt);
+            $fatal(1);
+        end
+        verify_ddr(2'd0, 32'h0000_1000, 25'd440, 24'd2048, "T7_MPS128_2K");
+        $display("PASS [7] MPS=128B, MRRS=512B (0x2810): 2048B H2C, mrd_cnt=%0d, max_mrd_dw=%0d (<=32), err_cnt=%0d, mism=0",
+                 mrd_count, max_mrd_dw, dma_err_cnt);
+
+        // TEST 8: MPS=256B, MRRS=512B (0x2030) -> emits 128-DW (512 B) MRds
+        cfg_dcommand = 16'h2030;
+        repeat (16) @(posedge clk_125);
+        clear_rc_queues();
+        run_h2c(2'd0, 32'h0000_2000, 25'd472, 24'd2048, 0, 30000, "T8_MPS256_2K");
+        if (mrd_count == 0 || max_mrd_dw != 128 || mrd_eq128_cnt == 0 || page_cross_errs != 0 || dma_err_cnt != 0) begin
+            $display("FATAL [8] mrd_cnt=%0d max_dw=%0d eq128=%0d page_err=%0d dma_err_cnt=%0d",
+                     mrd_count, max_mrd_dw, mrd_eq128_cnt, page_cross_errs, dma_err_cnt);
+            $fatal(1);
+        end
+        verify_ddr(2'd0, 32'h0000_2000, 25'd472, 24'd2048, "T8_MPS256_2K");
+        $display("PASS [8] MPS=256B, MRRS=512B (0x2030): 2048B H2C, mrd_cnt=%0d, max_mrd_dw=%0d (512B), eq128=%0d, err_cnt=%0d, mism=0",
+                 mrd_count, max_mrd_dw, mrd_eq128_cnt, dma_err_cnt);
+
+        $display("PASS tb_pcie_dma_ext_cpld (ALL 8 TESTS PASSED)");
         $finish;
     end
 endmodule

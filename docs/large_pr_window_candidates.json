@@ -1,0 +1,1045 @@
+{
+  "device": "xc7k480t",
+  "tilegrid_path": "/prjxray-db/kintex7/xc7k480t/tilegrid.json",
+  "excluded_forbidden_prefixes": [
+    "CFG_CENTER",
+    "CLK_BUFG",
+    "PCIE_BOT",
+    "PCIE_TOP",
+    "PCIE_",
+    "GTX",
+    "GTP",
+    "CMT",
+    "HCLK_IOI",
+    "LIOB",
+    "RIOB",
+    "IOI",
+    "HCLK_CMT",
+    "MONITOR",
+    "CLK_HROW",
+    "IO_INT_INTERFACE",
+    "HCLK_IOB",
+    "BRKH_GTX",
+    "BRKH_CMT",
+    "BRKH_CLK",
+    "R_TERM_INT_GTX",
+    "HCLK_TERM_GTX",
+    "TERM_CMT"
+  ],
+  "excluded_static_slice_boxes": {
+    "CH0": [
+      0,
+      20,
+      63,
+      139
+    ],
+    "CH1": [
+      0,
+      260,
+      63,
+      379
+    ],
+    "DMA_PCIE_PIPE": [
+      88,
+      165,
+      189,
+      290
+    ],
+    "CSR": [
+      49,
+      200,
+      87,
+      255
+    ]
+  },
+  "kernel_fit_budgets": {
+    "VexRiscv_Full": {
+      "note": "Conservative RV32IM + caches estimate (no full-build report yet)",
+      "min_luts": 6000,
+      "min_ffs": 4000,
+      "min_ramb36": 8,
+      "min_dsp48": 4
+    },
+    "OpenTPU_16x16": {
+      "note": "16x16 systolic array = 256 DSP48E1 (from opentpu_mxu_16x16_v1/kernel.json)",
+      "min_luts": 8000,
+      "min_ffs": 12000,
+      "min_ramb36": 8,
+      "min_dsp48": 256
+    }
+  },
+  "best_1row_window": {
+    "window_gx_gy": [
+      156,
+      53,
+      304,
+      103
+    ],
+    "clock_regions": [
+      "X1Y6"
+    ],
+    "slice_bounds": {
+      "x0": 92,
+      "y0": 300,
+      "x1": 189,
+      "y1": 349
+    },
+    "ramb36_bounds": {
+      "x0": 6,
+      "y0": 60,
+      "x1": 11,
+      "y1": 69
+    },
+    "dsp48_bounds": {
+      "x0": 6,
+      "y0": 120,
+      "x1": 11,
+      "y1": 139
+    },
+    "resources": {
+      "tiles": 7599,
+      "slices": 4900,
+      "slicel": 3100,
+      "slicem": 1800,
+      "lut6": 19600,
+      "ff": 39200,
+      "ramb36e1": 60,
+      "ramb18e1_equiv": 120,
+      "dsp48e1": 120
+    },
+    "frame_columns": {
+      "bt0_segments": [
+        {
+          "half": 0,
+          "row": 2,
+          "col_min": 62,
+          "col_max": 122,
+          "frames": 2100
+        }
+      ],
+      "bt1_segments": [
+        {
+          "half": 0,
+          "row": 2,
+          "col_min": 6,
+          "col_max": 11,
+          "frames": 768
+        }
+      ],
+      "bt0_frames": 2100,
+      "bt1_frames": 768,
+      "total_frames": 2868,
+      "n_fdri_segments": 2,
+      "est_partial_bit_kb": 1133.27,
+      "shared_outside_frame_columns": 0
+    },
+    "fit_check": {
+      "VexRiscv_Full": {
+        "fits_all": true,
+        "luts_margin": 13600,
+        "ffs_margin": 35200,
+        "ramb36_margin": 52,
+        "dsp48_margin": 116
+      },
+      "OpenTPU_16x16": {
+        "fits_all": false,
+        "luts_margin": 11600,
+        "ffs_margin": 27200,
+        "ramb36_margin": 52,
+        "dsp48_margin": -136
+      }
+    },
+    "half": 0,
+    "row": 2
+  },
+  "top_1row_candidates": [
+    {
+      "window_gx_gy": [
+        156,
+        53,
+        304,
+        103
+      ],
+      "clock_regions": [
+        "X1Y6"
+      ],
+      "slice_bounds": {
+        "x0": 92,
+        "y0": 300,
+        "x1": 189,
+        "y1": 349
+      },
+      "ramb36_bounds": {
+        "x0": 6,
+        "y0": 60,
+        "x1": 11,
+        "y1": 69
+      },
+      "dsp48_bounds": {
+        "x0": 6,
+        "y0": 120,
+        "x1": 11,
+        "y1": 139
+      },
+      "resources": {
+        "tiles": 7599,
+        "slices": 4900,
+        "slicel": 3100,
+        "slicem": 1800,
+        "lut6": 19600,
+        "ff": 39200,
+        "ramb36e1": 60,
+        "ramb18e1_equiv": 120,
+        "dsp48e1": 120
+      },
+      "frame_columns": {
+        "bt0_segments": [
+          {
+            "half": 0,
+            "row": 2,
+            "col_min": 62,
+            "col_max": 122,
+            "frames": 2100
+          }
+        ],
+        "bt1_segments": [
+          {
+            "half": 0,
+            "row": 2,
+            "col_min": 6,
+            "col_max": 11,
+            "frames": 768
+          }
+        ],
+        "bt0_frames": 2100,
+        "bt1_frames": 768,
+        "total_frames": 2868,
+        "n_fdri_segments": 2,
+        "est_partial_bit_kb": 1133.27,
+        "shared_outside_frame_columns": 0
+      },
+      "fit_check": {
+        "VexRiscv_Full": {
+          "fits_all": true,
+          "luts_margin": 13600,
+          "ffs_margin": 35200,
+          "ramb36_margin": 52,
+          "dsp48_margin": 116
+        },
+        "OpenTPU_16x16": {
+          "fits_all": false,
+          "luts_margin": 11600,
+          "ffs_margin": 27200,
+          "ramb36_margin": 52,
+          "dsp48_margin": -136
+        }
+      },
+      "half": 0,
+      "row": 2
+    },
+    {
+      "window_gx_gy": [
+        156,
+        1,
+        304,
+        51
+      ],
+      "clock_regions": [
+        "X1Y7"
+      ],
+      "slice_bounds": {
+        "x0": 92,
+        "y0": 350,
+        "x1": 189,
+        "y1": 399
+      },
+      "ramb36_bounds": {
+        "x0": 6,
+        "y0": 70,
+        "x1": 11,
+        "y1": 79
+      },
+      "dsp48_bounds": {
+        "x0": 6,
+        "y0": 140,
+        "x1": 11,
+        "y1": 159
+      },
+      "resources": {
+        "tiles": 7599,
+        "slices": 4900,
+        "slicel": 3100,
+        "slicem": 1800,
+        "lut6": 19600,
+        "ff": 39200,
+        "ramb36e1": 60,
+        "ramb18e1_equiv": 120,
+        "dsp48e1": 120
+      },
+      "frame_columns": {
+        "bt0_segments": [
+          {
+            "half": 0,
+            "row": 3,
+            "col_min": 62,
+            "col_max": 122,
+            "frames": 2100
+          }
+        ],
+        "bt1_segments": [
+          {
+            "half": 0,
+            "row": 3,
+            "col_min": 6,
+            "col_max": 11,
+            "frames": 768
+          }
+        ],
+        "bt0_frames": 2100,
+        "bt1_frames": 768,
+        "total_frames": 2868,
+        "n_fdri_segments": 2,
+        "est_partial_bit_kb": 1133.27,
+        "shared_outside_frame_columns": 0
+      },
+      "fit_check": {
+        "VexRiscv_Full": {
+          "fits_all": true,
+          "luts_margin": 13600,
+          "ffs_margin": 35200,
+          "ramb36_margin": 52,
+          "dsp48_margin": 116
+        },
+        "OpenTPU_16x16": {
+          "fits_all": false,
+          "luts_margin": 11600,
+          "ffs_margin": 27200,
+          "ramb36_margin": 52,
+          "dsp48_margin": -136
+        }
+      },
+      "half": 0,
+      "row": 3
+    },
+    {
+      "window_gx_gy": [
+        156,
+        261,
+        304,
+        311
+      ],
+      "clock_regions": [
+        "X1Y2"
+      ],
+      "slice_bounds": {
+        "x0": 92,
+        "y0": 100,
+        "x1": 189,
+        "y1": 149
+      },
+      "ramb36_bounds": {
+        "x0": 6,
+        "y0": 20,
+        "x1": 11,
+        "y1": 29
+      },
+      "dsp48_bounds": {
+        "x0": 6,
+        "y0": 40,
+        "x1": 11,
+        "y1": 59
+      },
+      "resources": {
+        "tiles": 7599,
+        "slices": 4900,
+        "slicel": 3100,
+        "slicem": 1800,
+        "lut6": 19600,
+        "ff": 39200,
+        "ramb36e1": 60,
+        "ramb18e1_equiv": 120,
+        "dsp48e1": 120
+      },
+      "frame_columns": {
+        "bt0_segments": [
+          {
+            "half": 1,
+            "row": 1,
+            "col_min": 62,
+            "col_max": 122,
+            "frames": 2100
+          }
+        ],
+        "bt1_segments": [
+          {
+            "half": 1,
+            "row": 1,
+            "col_min": 6,
+            "col_max": 11,
+            "frames": 768
+          }
+        ],
+        "bt0_frames": 2100,
+        "bt1_frames": 768,
+        "total_frames": 2868,
+        "n_fdri_segments": 2,
+        "est_partial_bit_kb": 1133.27,
+        "shared_outside_frame_columns": 0
+      },
+      "fit_check": {
+        "VexRiscv_Full": {
+          "fits_all": true,
+          "luts_margin": 13600,
+          "ffs_margin": 35200,
+          "ramb36_margin": 52,
+          "dsp48_margin": 116
+        },
+        "OpenTPU_16x16": {
+          "fits_all": false,
+          "luts_margin": 11600,
+          "ffs_margin": 27200,
+          "ramb36_margin": 52,
+          "dsp48_margin": -136
+        }
+      },
+      "half": 1,
+      "row": 1
+    },
+    {
+      "window_gx_gy": [
+        156,
+        313,
+        304,
+        363
+      ],
+      "clock_regions": [
+        "X1Y1"
+      ],
+      "slice_bounds": {
+        "x0": 92,
+        "y0": 50,
+        "x1": 189,
+        "y1": 99
+      },
+      "ramb36_bounds": {
+        "x0": 6,
+        "y0": 10,
+        "x1": 11,
+        "y1": 19
+      },
+      "dsp48_bounds": {
+        "x0": 6,
+        "y0": 20,
+        "x1": 11,
+        "y1": 39
+      },
+      "resources": {
+        "tiles": 7599,
+        "slices": 4900,
+        "slicel": 3100,
+        "slicem": 1800,
+        "lut6": 19600,
+        "ff": 39200,
+        "ramb36e1": 60,
+        "ramb18e1_equiv": 120,
+        "dsp48e1": 120
+      },
+      "frame_columns": {
+        "bt0_segments": [
+          {
+            "half": 1,
+            "row": 2,
+            "col_min": 62,
+            "col_max": 122,
+            "frames": 2100
+          }
+        ],
+        "bt1_segments": [
+          {
+            "half": 1,
+            "row": 2,
+            "col_min": 6,
+            "col_max": 11,
+            "frames": 768
+          }
+        ],
+        "bt0_frames": 2100,
+        "bt1_frames": 768,
+        "total_frames": 2868,
+        "n_fdri_segments": 2,
+        "est_partial_bit_kb": 1133.27,
+        "shared_outside_frame_columns": 0
+      },
+      "fit_check": {
+        "VexRiscv_Full": {
+          "fits_all": true,
+          "luts_margin": 13600,
+          "ffs_margin": 35200,
+          "ramb36_margin": 52,
+          "dsp48_margin": 116
+        },
+        "OpenTPU_16x16": {
+          "fits_all": false,
+          "luts_margin": 11600,
+          "ffs_margin": 27200,
+          "ramb36_margin": 52,
+          "dsp48_margin": -136
+        }
+      },
+      "half": 1,
+      "row": 2
+    },
+    {
+      "window_gx_gy": [
+        156,
+        365,
+        304,
+        415
+      ],
+      "clock_regions": [
+        "X1Y0"
+      ],
+      "slice_bounds": {
+        "x0": 92,
+        "y0": 0,
+        "x1": 189,
+        "y1": 49
+      },
+      "ramb36_bounds": {
+        "x0": 6,
+        "y0": 0,
+        "x1": 11,
+        "y1": 9
+      },
+      "dsp48_bounds": {
+        "x0": 6,
+        "y0": 0,
+        "x1": 11,
+        "y1": 19
+      },
+      "resources": {
+        "tiles": 7599,
+        "slices": 4900,
+        "slicel": 3100,
+        "slicem": 1800,
+        "lut6": 19600,
+        "ff": 39200,
+        "ramb36e1": 60,
+        "ramb18e1_equiv": 120,
+        "dsp48e1": 120
+      },
+      "frame_columns": {
+        "bt0_segments": [
+          {
+            "half": 1,
+            "row": 3,
+            "col_min": 62,
+            "col_max": 122,
+            "frames": 2100
+          }
+        ],
+        "bt1_segments": [
+          {
+            "half": 1,
+            "row": 3,
+            "col_min": 6,
+            "col_max": 11,
+            "frames": 768
+          }
+        ],
+        "bt0_frames": 2100,
+        "bt1_frames": 768,
+        "total_frames": 2868,
+        "n_fdri_segments": 2,
+        "est_partial_bit_kb": 1133.27,
+        "shared_outside_frame_columns": 0
+      },
+      "fit_check": {
+        "VexRiscv_Full": {
+          "fits_all": true,
+          "luts_margin": 13600,
+          "ffs_margin": 35200,
+          "ramb36_margin": 52,
+          "dsp48_margin": 116
+        },
+        "OpenTPU_16x16": {
+          "fits_all": false,
+          "luts_margin": 11600,
+          "ffs_margin": 27200,
+          "ramb36_margin": 52,
+          "dsp48_margin": -136
+        }
+      },
+      "half": 1,
+      "row": 3
+    },
+    {
+      "window_gx_gy": [
+        65,
+        209,
+        148,
+        259
+      ],
+      "clock_regions": [
+        "X0Y3"
+      ],
+      "slice_bounds": {
+        "x0": 36,
+        "y0": 150,
+        "x1": 87,
+        "y1": 199
+      },
+      "ramb36_bounds": {
+        "x0": 2,
+        "y0": 30,
+        "x1": 5,
+        "y1": 39
+      },
+      "dsp48_bounds": {
+        "x0": 2,
+        "y0": 60,
+        "x1": 5,
+        "y1": 79
+      },
+      "resources": {
+        "tiles": 4284,
+        "slices": 2600,
+        "slicel": 1550,
+        "slicem": 1050,
+        "lut6": 10400,
+        "ff": 20800,
+        "ramb36e1": 40,
+        "ramb18e1_equiv": 80,
+        "dsp48e1": 80
+      },
+      "frame_columns": {
+        "bt0_segments": [
+          {
+            "half": 1,
+            "row": 0,
+            "col_min": 25,
+            "col_max": 58,
+            "frames": 1160
+          }
+        ],
+        "bt1_segments": [
+          {
+            "half": 1,
+            "row": 0,
+            "col_min": 2,
+            "col_max": 5,
+            "frames": 512
+          }
+        ],
+        "bt0_frames": 1160,
+        "bt1_frames": 512,
+        "total_frames": 1672,
+        "n_fdri_segments": 2,
+        "est_partial_bit_kb": 661.41,
+        "shared_outside_frame_columns": 0
+      },
+      "fit_check": {
+        "VexRiscv_Full": {
+          "fits_all": true,
+          "luts_margin": 4400,
+          "ffs_margin": 16800,
+          "ramb36_margin": 32,
+          "dsp48_margin": 76
+        },
+        "OpenTPU_16x16": {
+          "fits_all": false,
+          "luts_margin": 2400,
+          "ffs_margin": 8800,
+          "ramb36_margin": 32,
+          "dsp48_margin": -176
+        }
+      },
+      "half": 1,
+      "row": 0
+    },
+    {
+      "window_gx_gy": [
+        109,
+        53,
+        152,
+        103
+      ],
+      "clock_regions": [
+        "X0Y6"
+      ],
+      "slice_bounds": {
+        "x0": 64,
+        "y0": 300,
+        "x1": 91,
+        "y1": 349
+      },
+      "ramb36_bounds": {
+        "x0": 4,
+        "y0": 60,
+        "x1": 5,
+        "y1": 69
+      },
+      "dsp48_bounds": {
+        "x0": 4,
+        "y0": 120,
+        "x1": 5,
+        "y1": 139
+      },
+      "resources": {
+        "tiles": 2244,
+        "slices": 1400,
+        "slicel": 850,
+        "slicem": 550,
+        "lut6": 5600,
+        "ff": 11200,
+        "ramb36e1": 20,
+        "ramb18e1_equiv": 40,
+        "dsp48e1": 40
+      },
+      "frame_columns": {
+        "bt0_segments": [
+          {
+            "half": 0,
+            "row": 2,
+            "col_min": 43,
+            "col_max": 60,
+            "frames": 616
+          }
+        ],
+        "bt1_segments": [
+          {
+            "half": 0,
+            "row": 2,
+            "col_min": 4,
+            "col_max": 5,
+            "frames": 256
+          }
+        ],
+        "bt0_frames": 616,
+        "bt1_frames": 256,
+        "total_frames": 872,
+        "n_fdri_segments": 2,
+        "est_partial_bit_kb": 345.78,
+        "shared_outside_frame_columns": 0
+      },
+      "fit_check": {
+        "VexRiscv_Full": {
+          "fits_all": false,
+          "luts_margin": -400,
+          "ffs_margin": 7200,
+          "ramb36_margin": 12,
+          "dsp48_margin": 36
+        },
+        "OpenTPU_16x16": {
+          "fits_all": false,
+          "luts_margin": -2400,
+          "ffs_margin": -800,
+          "ramb36_margin": 12,
+          "dsp48_margin": -216
+        }
+      },
+      "half": 0,
+      "row": 2
+    },
+    {
+      "window_gx_gy": [
+        109,
+        1,
+        152,
+        51
+      ],
+      "clock_regions": [
+        "X0Y7"
+      ],
+      "slice_bounds": {
+        "x0": 64,
+        "y0": 350,
+        "x1": 91,
+        "y1": 399
+      },
+      "ramb36_bounds": {
+        "x0": 4,
+        "y0": 70,
+        "x1": 5,
+        "y1": 79
+      },
+      "dsp48_bounds": {
+        "x0": 4,
+        "y0": 140,
+        "x1": 5,
+        "y1": 159
+      },
+      "resources": {
+        "tiles": 2244,
+        "slices": 1400,
+        "slicel": 850,
+        "slicem": 550,
+        "lut6": 5600,
+        "ff": 11200,
+        "ramb36e1": 20,
+        "ramb18e1_equiv": 40,
+        "dsp48e1": 40
+      },
+      "frame_columns": {
+        "bt0_segments": [
+          {
+            "half": 0,
+            "row": 3,
+            "col_min": 43,
+            "col_max": 60,
+            "frames": 616
+          }
+        ],
+        "bt1_segments": [
+          {
+            "half": 0,
+            "row": 3,
+            "col_min": 4,
+            "col_max": 5,
+            "frames": 256
+          }
+        ],
+        "bt0_frames": 616,
+        "bt1_frames": 256,
+        "total_frames": 872,
+        "n_fdri_segments": 2,
+        "est_partial_bit_kb": 345.78,
+        "shared_outside_frame_columns": 0
+      },
+      "fit_check": {
+        "VexRiscv_Full": {
+          "fits_all": false,
+          "luts_margin": -400,
+          "ffs_margin": 7200,
+          "ramb36_margin": 12,
+          "dsp48_margin": 36
+        },
+        "OpenTPU_16x16": {
+          "fits_all": false,
+          "luts_margin": -2400,
+          "ffs_margin": -800,
+          "ramb36_margin": 12,
+          "dsp48_margin": -216
+        }
+      },
+      "half": 0,
+      "row": 3
+    }
+  ],
+  "best_2row_same_half_super_window": {
+    "window_gx_gy": [
+      156,
+      1,
+      304,
+      103
+    ],
+    "clock_regions": [
+      "X1Y6",
+      "X1Y7"
+    ],
+    "slice_bounds": {
+      "x0": 92,
+      "y0": 300,
+      "x1": 189,
+      "y1": 399
+    },
+    "ramb36_bounds": {
+      "x0": 6,
+      "y0": 60,
+      "x1": 11,
+      "y1": 79
+    },
+    "dsp48_bounds": {
+      "x0": 6,
+      "y0": 120,
+      "x1": 11,
+      "y1": 159
+    },
+    "resources": {
+      "tiles": 15347,
+      "slices": 9800,
+      "slicel": 6200,
+      "slicem": 3600,
+      "lut6": 39200,
+      "ff": 78400,
+      "ramb36e1": 120,
+      "ramb18e1_equiv": 240,
+      "dsp48e1": 240
+    },
+    "frame_columns": {
+      "bt0_segments": [
+        {
+          "half": 0,
+          "row": 2,
+          "col_min": 62,
+          "col_max": 122,
+          "frames": 2100
+        },
+        {
+          "half": 0,
+          "row": 3,
+          "col_min": 62,
+          "col_max": 122,
+          "frames": 2100
+        }
+      ],
+      "bt1_segments": [
+        {
+          "half": 0,
+          "row": 2,
+          "col_min": 6,
+          "col_max": 11,
+          "frames": 768
+        },
+        {
+          "half": 0,
+          "row": 3,
+          "col_min": 6,
+          "col_max": 11,
+          "frames": 768
+        }
+      ],
+      "bt0_frames": 4200,
+      "bt1_frames": 1536,
+      "total_frames": 5736,
+      "n_fdri_segments": 4,
+      "est_partial_bit_kb": 2266.41,
+      "shared_outside_frame_columns": 0
+    },
+    "fit_check": {
+      "VexRiscv_Full": {
+        "fits_all": true,
+        "luts_margin": 33200,
+        "ffs_margin": 74400,
+        "ramb36_margin": 112,
+        "dsp48_margin": 236
+      },
+      "OpenTPU_16x16": {
+        "fits_all": false,
+        "luts_margin": 31200,
+        "ffs_margin": 66400,
+        "ramb36_margin": 112,
+        "dsp48_margin": -16
+      }
+    },
+    "rows_covered": [
+      {
+        "half": 0,
+        "row": 3
+      },
+      {
+        "half": 0,
+        "row": 2
+      }
+    ],
+    "same_half": true
+  },
+  "best_2row_cross_half_super_window": {
+    "window_gx_gy": [
+      9,
+      157,
+      60,
+      259
+    ],
+    "clock_regions": [
+      "X0Y3",
+      "X0Y4"
+    ],
+    "slice_bounds": {
+      "x0": 0,
+      "y0": 150,
+      "x1": 23,
+      "y1": 249
+    },
+    "ramb36_bounds": {
+      "x0": 0,
+      "y0": 30,
+      "x1": 1,
+      "y1": 49
+    },
+    "dsp48_bounds": {
+      "x0": 0,
+      "y0": 60,
+      "x1": 1,
+      "y1": 99
+    },
+    "resources": {
+      "tiles": 5356,
+      "slices": 2400,
+      "slicel": 1400,
+      "slicem": 1000,
+      "lut6": 9600,
+      "ff": 19200,
+      "ramb36e1": 40,
+      "ramb18e1_equiv": 80,
+      "dsp48e1": 80
+    },
+    "frame_columns": {
+      "bt0_segments": [
+        {
+          "half": 0,
+          "row": 0,
+          "col_min": 2,
+          "col_max": 17,
+          "frames": 544
+        },
+        {
+          "half": 1,
+          "row": 0,
+          "col_min": 2,
+          "col_max": 17,
+          "frames": 544
+        }
+      ],
+      "bt1_segments": [
+        {
+          "half": 0,
+          "row": 0,
+          "col_min": 0,
+          "col_max": 1,
+          "frames": 256
+        },
+        {
+          "half": 1,
+          "row": 0,
+          "col_min": 0,
+          "col_max": 1,
+          "frames": 256
+        }
+      ],
+      "bt0_frames": 1088,
+      "bt1_frames": 512,
+      "total_frames": 1600,
+      "n_fdri_segments": 4,
+      "est_partial_bit_kb": 634.62,
+      "shared_outside_frame_columns": 0
+    },
+    "fit_check": {
+      "VexRiscv_Full": {
+        "fits_all": true,
+        "luts_margin": 3600,
+        "ffs_margin": 15200,
+        "ramb36_margin": 32,
+        "dsp48_margin": 76
+      },
+      "OpenTPU_16x16": {
+        "fits_all": false,
+        "luts_margin": 1600,
+        "ffs_margin": 7200,
+        "ramb36_margin": 32,
+        "dsp48_margin": -176
+      }
+    },
+    "rows_covered": [
+      {
+        "half": 0,
+        "row": 0
+      },
+      {
+        "half": 1,
+        "row": 0
+      }
+    ],
+    "same_half": false
+  }
+}

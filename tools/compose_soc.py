@@ -46,6 +46,15 @@ def _generate_pre_place(template_path: Path, out_path: Path, manifest: dict) -> 
         raise ValueError(f"Template missing expected top module lookup: {old_mod}")
     src = src.replace(old_mod, new_mod, 1)
 
+    dpr_mode = bool(manifest.get("dpr_mode", False))
+    pr_window = None
+    if dpr_mode:
+        raw_win = manifest.get("pr_window")
+        if not isinstance(raw_win, list) or len(raw_win) != 4:
+            raise ValueError(f"dpr_mode requires manifest pr_window=[x0,y0,x1,y1], got {raw_win!r}")
+        pr_window = tuple(int(v) for v in raw_win)
+        if pr_window[0] < 0 or pr_window[1] < 0 or pr_window[0] > pr_window[2] or pr_window[1] > pr_window[3]:
+            raise ValueError(f"Invalid pr_window bounds: {pr_window}")
     clk_khz = int(round(float(manifest["target_clk_mhz"]) * 1000.0))
     if clk_khz != 200000:
         src = replace_exact(
@@ -115,41 +124,61 @@ def _generate_pre_place(template_path: Path, out_path: Path, manifest: dict) -> 
 
     # 2. Recognize compute kernel + clock-domain-split Compute Socket CDC bridges
     old_owner = '    elif (\n        "u_compute_zone" in cn\n        or "compute_zone_anchor" in src\n        or (ct in FF_JSON_TYPES and (cbit == d0_bit or cbit == d1_bit))\n    ):'
-    new_owner = (
-        '    elif "u_sock_axis_cdc" in cn:\n'
-        '        if ct in FF_JSON_TYPES:\n'
-        '            if cbit == dma125_bit:\n'
-        '                json_owner[cn] = "dma_125m"\n'
-        '            elif cbit == comp_bit:\n'
-        '                json_owner[cn] = "compute"\n'
-        '        # Do not seed u_sock_axis_cdc BRAMs; they are placed in compute_bram_region\n'
-        '    elif "u_sock_c0_cdc" in cn:\n'
-        '        if ct in FF_JSON_TYPES:\n'
-        '            if cbit == ctrl_bit:\n'
-        '                json_owner[cn] = "c0_sock_sys"\n'
-        '            elif cbit == comp_bit:\n'
-        '                json_owner[cn] = "compute"\n'
-        '    elif "u_sock_c1_cdc" in cn:\n'
-        '        if ct in FF_JSON_TYPES:\n'
-        '            if cbit == ctrl_bit:\n'
-        '                json_owner[cn] = "c1_sock_sys"\n'
-        '            elif cbit == comp_bit:\n'
-        '                json_owner[cn] = "compute"\n'
-        '    elif "u_sock_csr_cdc" in cn:\n'
-        '        if ct in FF_JSON_TYPES:\n'
-        '            if cbit == ctrl_bit:\n'
-        '                json_owner[cn] = "csr"\n'
-        '            elif cbit == comp_bit:\n'
-        '                json_owner[cn] = "compute"\n'
-        '    elif "jtag_bscan_axil_bridge" in src or "u_jtag" in cn:\n'
-        '        if ct in FF_JSON_TYPES and cbit == ctrl_bit:\n'
-        '            json_owner[cn] = "csr"\n'
-        '    elif (\n'
-        '        "u_compute_zone" in cn\n'
-        '        or "compute_kernel_top" in src\n'
-        '        or (ct in FF_JSON_TYPES and (cbit == comp_bit or cbit == d0_bit or cbit == d1_bit))\n'
-        '    ):'
-    )
+    if dpr_mode:
+        new_owner = (
+            '    elif "u_sock_axis_cdc" in cn:\n'
+            '        if ct in FF_JSON_TYPES or ct in COMB_JSON_TYPES:\n'
+            '            json_owner[cn] = "dma_125m"\n'
+            '    elif "u_sock_c0_cdc" in cn:\n'
+            '        if ct in FF_JSON_TYPES or ct in COMB_JSON_TYPES:\n'
+            '            json_owner[cn] = "c0_sock_sys"\n'
+            '    elif "u_sock_c1_cdc" in cn:\n'
+            '        if ct in FF_JSON_TYPES or ct in COMB_JSON_TYPES:\n'
+            '            json_owner[cn] = "c1_sock_sys"\n'
+            '    elif "u_sock_csr_cdc" in cn or "u_pr_decoupler" in cn:\n'
+            '        if ct in FF_JSON_TYPES or ct in COMB_JSON_TYPES:\n'
+            '            json_owner[cn] = "csr"\n'
+            '    elif "jtag_bscan_axil_bridge" in src or "u_jtag" in cn:\n'
+            '        if ct in FF_JSON_TYPES and cbit == ctrl_bit:\n'
+            '            json_owner[cn] = "csr"\n'
+            '    elif "u_compute_zone" in cn:'
+        )
+    else:
+        new_owner = (
+            '    elif "u_sock_axis_cdc" in cn:\n'
+            '        if ct in FF_JSON_TYPES:\n'
+            '            if cbit == dma125_bit:\n'
+            '                json_owner[cn] = "dma_125m"\n'
+            '            elif cbit == comp_bit:\n'
+            '                json_owner[cn] = "compute"\n'
+            '        # Do not seed u_sock_axis_cdc BRAMs; they are placed in compute_bram_region\n'
+            '    elif "u_sock_c0_cdc" in cn:\n'
+            '        if ct in FF_JSON_TYPES:\n'
+            '            if cbit == ctrl_bit:\n'
+            '                json_owner[cn] = "c0_sock_sys"\n'
+            '            elif cbit == comp_bit:\n'
+            '                json_owner[cn] = "compute"\n'
+            '    elif "u_sock_c1_cdc" in cn:\n'
+            '        if ct in FF_JSON_TYPES:\n'
+            '            if cbit == ctrl_bit:\n'
+            '                json_owner[cn] = "c1_sock_sys"\n'
+            '            elif cbit == comp_bit:\n'
+            '                json_owner[cn] = "compute"\n'
+            '    elif "u_sock_csr_cdc" in cn:\n'
+            '        if ct in FF_JSON_TYPES:\n'
+            '            if cbit == ctrl_bit:\n'
+            '                json_owner[cn] = "csr"\n'
+            '            elif cbit == comp_bit:\n'
+            '                json_owner[cn] = "compute"\n'
+            '    elif "jtag_bscan_axil_bridge" in src or "u_jtag" in cn:\n'
+            '        if ct in FF_JSON_TYPES and cbit == ctrl_bit:\n'
+            '            json_owner[cn] = "csr"\n'
+            '    elif (\n'
+            '        "u_compute_zone" in cn\n'
+            '        or "compute_kernel_top" in src\n'
+            '        or (ct in FF_JSON_TYPES and (cbit == comp_bit or cbit == d0_bit or cbit == d1_bit))\n'
+            '    ):'
+        )
     if old_owner not in src:
         raise ValueError("Template missing expected u_compute_zone ownership block")
     src = src.replace(old_owner, new_owner, 1)
@@ -184,23 +213,61 @@ def _generate_pre_place(template_path: Path, out_path: Path, manifest: dict) -> 
         '                json_owner[cn] = "compute"\n'
         '        # Do not seed u_sock_axis_cdc BRAMs; they are placed in compute_bram_region\n'
     )
-    assert bad_cdc_tail in src
+    if not dpr_mode:
+        assert bad_cdc_tail in src
 
     # 3. Also route non-MIM compute BRAMs and DSP48E1 slices into dedicated compute regions
     old_bram_filter = '    elif "RAMB36" in ct_str or "RAMBFIFO36" in ct_str or "RAMB18" in ct_str:\n        dma_bram_cells.append(cname_obj)'
-    new_bram_filter = (
-        '    elif "u_sock_c0_cdc" in cn or "u_sock_c1_cdc" in cn or "u_sock_axis_cdc" in cn or "u_compute_zone" in cn:\n'
-        '        if "RAMB36" in ct_str or "RAMBFIFO36" in ct_str or "RAMB18" in ct_str:\n'
-        '            compute_bram_cells.append(cname_obj)\n'
-        '        elif "DSP48E1" in ct_str:\n'
-        '            compute_dsp_cells.append(cname_obj)\n'
-        '    elif "RAMB36" in ct_str or "RAMBFIFO36" in ct_str or "RAMB18" in ct_str:\n'
-        '        dma_bram_cells.append(cname_obj)'
-    )
+    if dpr_mode:
+        new_bram_filter = (
+            '    elif "u_compute_zone" in cn:\n'
+            '        if "RAMB36" in ct_str or "RAMBFIFO36" in ct_str or "RAMB18" in ct_str:\n'
+            '            compute_bram_cells.append(cname_obj)\n'
+            '        elif "DSP48E1" in ct_str:\n'
+            '            compute_dsp_cells.append(cname_obj)\n'
+            '    elif "u_sock_c0_cdc" in cn or "u_sock_c1_cdc" in cn:\n'
+            '        if "RAMB36" in ct_str or "RAMBFIFO36" in ct_str or "RAMB18" in ct_str:\n'
+            '            compute_bram_cells.append(cname_obj)\n'
+            '    elif "RAMB36" in ct_str or "RAMBFIFO36" in ct_str or "RAMB18" in ct_str:\n'
+            '        dma_bram_cells.append(cname_obj)'
+        )
+    else:
+        new_bram_filter = (
+            '    elif "u_sock_c0_cdc" in cn or "u_sock_c1_cdc" in cn or "u_sock_axis_cdc" in cn or "u_compute_zone" in cn:\n'
+            '        if "RAMB36" in ct_str or "RAMBFIFO36" in ct_str or "RAMB18" in ct_str:\n'
+            '            compute_bram_cells.append(cname_obj)\n'
+            '        elif "DSP48E1" in ct_str:\n'
+            '            compute_dsp_cells.append(cname_obj)\n'
+            '    elif "RAMB36" in ct_str or "RAMBFIFO36" in ct_str or "RAMB18" in ct_str:\n'
+            '        dma_bram_cells.append(cname_obj)'
+        )
     if old_bram_filter not in src:
         raise ValueError("Template missing expected dma_bram_cells collection block")
     src = src.replace("dma_bram_cells = []\n", "dma_bram_cells = []\ncompute_bram_cells = []\ncompute_dsp_cells = []\n", 1)
     src = src.replace(old_bram_filter, new_bram_filter, 1)
+
+    if dpr_mode:
+        src = replace_exact(
+            src,
+            '    if "u_ddr3_ch0_wrap" in cn or "u_ddr3_ch1_wrap" in cn:\n        continue',
+            '    if "u_ddr3_ch0_wrap" in cn or "u_ddr3_ch1_wrap" in cn:\n        continue\n'
+            '    if any(p in cn for p in ("u_sock_csr_cdc", "u_sock_c0_cdc", "u_sock_c1_cdc", "u_sock_axis_cdc", "u_pr_decoupler")):\n'
+            '        continue',
+            "dpr FFD_ALIGNED static guard",
+        )
+        src = replace_exact(
+            src,
+            '        if json_owner.get(cn) != r_d:' + '\n' + '            json_owner[cn] = r_d',
+            '        if r_d != "compute" and json_owner.get(cn) != r_d:' + '\n' + '            json_owner[cn] = r_d',
+            "dpr FFD_ALIGNED compute guard",
+        )
+        if not manifest.get("floorplan"):
+            src = replace_exact(
+                src,
+                'apply_region("compute_region",   "compute",   33,  161, 48,     189, 3.0)',
+                'print(f"PRE_PLACE_DPR_MODE: compute_region delegated to -o pr-window={PR_WINDOW} -o pr-cells={PR_CELLS_PREFIX}", flush=True)',
+                "dpr skip slice compute_region",
+            )
 
     # 4. Expand compute_region cleanly for larger kernels when memory channels are enabled
     old_comp_assert = 'assert reg_ffs["compute"] >= 95, f"compute FF count too low: {reg_ffs[\'compute\']}"'
@@ -306,6 +373,13 @@ print(f"PRE_PLACE_COMPUTE_DSP_COUNT={{len(compute_dsp_cells)}}", flush=True)
         else:
             csr_box = (49, 200, 87, 255)
             new_csr_reg = 'apply_region("csr_region",       "csr",       49,  200, 87,     255, 2.0)'
+        if dpr_mode:
+            new_comp_reg = (
+                "if not DPR_MODE:\n"
+                f"    {new_comp_reg}\n"
+                "else:\n"
+                '    print(f"PRE_PLACE_DPR_SKIP compute_region -> delegated to $PR_WINDOW {PR_WINDOW}", flush=True)'
+            )
         if old_comp_reg in src and old_csr_reg in src:
             src = src.replace(old_comp_reg, new_comp_reg, 1)
             src = src.replace(old_csr_reg, new_csr_reg, 1)
@@ -421,9 +495,17 @@ print(f"PRE_PLACE_COMPUTE_DSP_COUNT={{len(compute_dsp_cells)}}", flush=True)
                     )
 
     # 5. Append channel-split CDC BRAM, compute BRAM, and compute DSP placement regions
+    dpr_header = (
+        f"DPR_MODE = {dpr_mode!r}\n"
+        f"PR_WINDOW = {pr_window!r}\n"
+        f"PR_CELLS_PREFIX = 'u_compute_zone.'\n"
+        if dpr_mode
+        else ""
+    )
     header = (
         f"# Auto-generated by tools/compose_soc.py for kernel '{manifest['name']}' "
         f"(v{manifest['version']}, license={manifest['license']})\n"
+        + dpr_header
     )
     footer = f"""
 def _apply_bram_subregion(rname, cells_list, bx_set, sy_min, sy_max):
@@ -543,6 +625,23 @@ def main() -> int:
     rtl_files_rel = [_rel_or_abs(Path(p)) for p in resolved_rtl]
     out_dir_rel = _rel_or_abs(out_dir)
 
+    dpr_mode = bool(manifest.get("dpr_mode", False))
+    pr_window = None
+    if dpr_mode:
+        raw_win = manifest.get("pr_window")
+        if not isinstance(raw_win, list) or len(raw_win) != 4:
+            raise ValueError(f"dpr_mode requires manifest pr_window=[x0,y0,x1,y1], got {raw_win!r}")
+        pr_window = [int(v) for v in raw_win]
+        vh_text = vh_text.replace(
+            "`endif\n",
+            "`define SOCK_DPR_MODE 1\n"
+            f"`define SOCK_PR_WIN_X0 {pr_window[0]}\n"
+            f"`define SOCK_PR_WIN_Y0 {pr_window[1]}\n"
+            f"`define SOCK_PR_WIN_X1 {pr_window[2]}\n"
+            f"`define SOCK_PR_WIN_Y1 {pr_window[3]}\n"
+            "`endif\n",
+            1,
+        )
     frontend_meta = {
         "frontend": frontend,
         "sv_std": sv_std,
@@ -552,6 +651,10 @@ def main() -> int:
         "sv_defines": sv_defines,
         "slang_flags": slang_flags,
     }
+    if dpr_mode:
+        frontend_meta["dpr_mode"] = True
+        frontend_meta["pr_window"] = pr_window
+        frontend_meta["pr_cells_prefix"] = "u_compute_zone."
     if frontend == "slang":
         parts = ["read_slang", "--std", sv_std, "--top", sv_top, "-I", "contract", "-I", out_dir_rel]
         for inc_r in sv_includes_rel:
@@ -570,6 +673,26 @@ def main() -> int:
     (out_dir / "kernel_rtl.list").write_text("\n".join(resolved_rtl) + "\n", encoding="utf-8", newline="\n")
     (out_dir / "kernel_frontend.json").write_text(json.dumps(frontend_meta, indent=2) + "\n", encoding="utf-8", newline="\n")
     (out_dir / "kernel_read.ys").write_text(read_ys, encoding="utf-8", newline="\n")
+    if dpr_mode:
+        dpr_cfg = {
+            "dpr_mode": True,
+            "pr_window": pr_window,
+            "pr_cells_prefix": "u_compute_zone.",
+            "static_cdc_prefixes": [
+                "u_sock_csr_cdc",
+                "u_sock_c0_cdc",
+                "u_sock_c1_cdc",
+                "u_sock_axis_cdc",
+                "u_pr_decoupler",
+            ],
+            "nextpnr_pr_args": [
+                "-o",
+                f"pr-window={pr_window[0]},{pr_window[1]},{pr_window[2]},{pr_window[3]}",
+                "-o",
+                "pr-cells=u_compute_zone.",
+            ],
+        }
+        (out_dir / "dpr_config.json").write_text(json.dumps(dpr_cfg, indent=2) + "\n", encoding="utf-8", newline="\n")
 
     if args.pre_place_template.is_file():
         _generate_pre_place(args.pre_place_template, out_dir / "pre_place_socket_gen.py", manifest)

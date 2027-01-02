@@ -48,6 +48,11 @@ from hil_verify_vec_mac import (  # noqa: E402
     read_lm73_c,
 )
 
+# Live EP cfg_dcommand readback (BAR0 0x060, low 16 bits) & Track 2 restore CSR (BAR0 0x388)
+REG_PCIE_DCMD = 0x060
+REG_PCIE_DCMD_RESTORE = 0x388
+PCIE_DCMD_RESTORE_KEY = 0x5A3C
+
 # Unified P8D3 BPI x16 NOR Flash & ICAPE2 MultiBoot CSR window (0x300..0x328)
 UNIFIED_SOC_BPI_CSR_BASE = 0x300
 UPDATE_SLOT_BYTE_ADDR = 0x0180_0000
@@ -498,6 +503,48 @@ def _parse_int(val: str | None) -> int | None:
     return int(val, 0)
 
 
+def restore_ep_dcmd_if_supported(tr: Any, target_dcmd: int, *, timeout_s: float = 0.2) -> dict[str, Any]:
+    """Restore EP PCIe Device Control (cfg_dcommand[14:0]) via BAR0 0x388 if supported."""
+    target_masked = int(target_dcmd) & 0x7FFF
+    cap = int(tr.read32(REG_PCIE_DCMD_RESTORE)) & 0xFFFFFFFF
+    if (cap & 0xFFFF0001) != ((PCIE_DCMD_RESTORE_KEY << 16) | 0x0001):
+        return {
+            "supported": False,
+            "ok": False,
+            "cap_reg": f"0x{cap:08X}",
+            "target_dcmd": f"0x{target_masked:04X}",
+            "reason": "bitstream_missing_dcmd_restore_csr",
+        }
+
+    dcmd_before_restore = int(tr.read32(REG_PCIE_DCMD)) & 0xFFFF
+    tr.write32(REG_PCIE_DCMD_RESTORE, (PCIE_DCMD_RESTORE_KEY << 16) | target_masked)
+
+    deadline = time.monotonic() + float(timeout_s)
+    st = int(tr.read32(REG_PCIE_DCMD_RESTORE)) & 0xFFFFFFFF
+    while (st & 0x02) != 0 and time.monotonic() < deadline:
+        time.sleep(0.001)
+        st = int(tr.read32(REG_PCIE_DCMD_RESTORE)) & 0xFFFFFFFF
+
+    poll_timed_out = (st & 0x02) != 0
+    done_sticky = bool(st & 0x04)
+    timeout_sticky = bool(st & 0x08)
+    dcmd_after = int(tr.read32(REG_PCIE_DCMD)) & 0xFFFF
+    ok = (not poll_timed_out) and (not timeout_sticky) and (dcmd_after == target_masked)
+    return {
+        "supported": True,
+        "ok": ok,
+        "cap_reg": f"0x{cap:08X}",
+        "status_reg": f"0x{st:08X}",
+        "target_dcmd": f"0x{target_masked:04X}",
+        "dcmd_before_restore": f"0x{dcmd_before_restore:04X}",
+        "dcmd_after": f"0x{dcmd_after:04X}",
+        "busy": poll_timed_out,
+        "poll_timed_out": poll_timed_out,
+        "done_sticky": done_sticky,
+        "timeout_sticky": timeout_sticky,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Pure-PCIe Update-Slot BPI Flash Programmer & Live ICAPE2 MultiBoot Tool"
@@ -516,6 +563,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--expect-vendor", type=str, default=None, help="Expected SOCK_VENDOR hex after MultiBoot")
     parser.add_argument("--expect-kid", type=str, default=None, help="Expected SOCK_KERNEL_ID hex after MultiBoot")
     parser.add_argument("--wait-s", type=float, default=15.0, help="PCIe recovery timeout after MultiBoot (s)")
+    parser.add_argument(
+        "--restore-dcmd",
+        type=str,
+        default=None,
+        help="Standalone test: restore EP cfg_dcommand via BAR0 0x388 (e.g. 0x2030)",
+    )
     args = parser.parse_args(argv)
 
     exp_vendor = _parse_int(args.expect_vendor)
@@ -564,7 +617,7 @@ def main(argv: list[str] | None = None) -> int:
     with create_pcie_transport(args.device, backend=args.backend) as tr:
         bpi = BpiFlashUpdater(tr, csr_base=UNIFIED_SOC_BPI_CSR_BASE)
 
-        if args.status or not (args.flash_update_slot or args.multiboot_update or args.multiboot_golden):
+        if args.status or not (args.flash_update_slot or args.multiboot_update or args.multiboot_golden or args.restore_dcmd is not None):
             magic = tr.read32(REG_MAGIC)
             pcb_c = guard_temp(tr, THERMAL_REDLINE_C)
             mfg, dev = bpi.read_flash_id()
@@ -580,6 +633,7 @@ def main(argv: list[str] | None = None) -> int:
                 "sock_magic": f"0x{tr.read32(S_MAGIC):08X}",
                 "sock_vendor": f"0x{tr.read32(S_VENDOR_ID):08X}",
                 "sock_kid": f"0x{tr.read32(S_KERNEL_ID):08X}",
+                "pcie_dcmd": f"0x{tr.read32(REG_PCIE_DCMD) & 0xFFFF:04X}",
                 "bpi_flash_id": [f"0x{mfg:04X}", f"0x{dev:04X}"],
                 "lm73_pcb_c": round(pcb_c, 2),
             }
@@ -660,9 +714,40 @@ def main(argv: list[str] | None = None) -> int:
                 flush=True,
             )
 
+        if args.restore_dcmd is not None and not (args.multiboot_update or args.multiboot_golden):
+            target_dcmd = _parse_int(args.restore_dcmd)
+            assert target_dcmd is not None
+            rd_res = restore_ep_dcmd_if_supported(tr, target_dcmd)
+            report["restore_dcmd"] = rd_res
+            if not rd_res["supported"]:
+                print(
+                    f"RESTORE_DCMD_UNSUPPORTED: cap={rd_res['cap_reg']} target={rd_res['target_dcmd']}",
+                    flush=True,
+                )
+            elif rd_res["ok"]:
+                print(
+                    f"RESTORE_DCMD_PASS: {rd_res['dcmd_before_restore']} -> {rd_res['dcmd_after']} "
+                    f"(status={rd_res['status_reg']})",
+                    flush=True,
+                )
+            else:
+                print(
+                    f"RESTORE_DCMD_FAIL: target={rd_res['target_dcmd']} got={rd_res['dcmd_after']} "
+                    f"status={rd_res['status_reg']} timeout_sticky={rd_res['timeout_sticky']} "
+                    f"poll_timed_out={rd_res['poll_timed_out']}",
+                    flush=True,
+                )
+                if args.report is not None:
+                    write_text_buffered(args.report, json.dumps(report, indent=2) + "\n")
+                    print(f"WROTE_REPORT -> {args.report}", flush=True)
+                else:
+                    print(json.dumps(report, indent=2), flush=True)
+                return 1
+
         if args.multiboot_update or args.multiboot_golden:
             boot_addr = UPDATE_SLOT_BYTE_ADDR if args.multiboot_update else 0x0000_0000
             magic_before = tr.read32(REG_MAGIC)
+            dcmd_before = tr.read32(REG_PCIE_DCMD) & 0xFFFF
             pcb_pre_mb = guard_temp(tr, THERMAL_REDLINE_C)
             print(
                 f"Issuing live ICAPE2 MultiBoot -> BPI byte 0x{boot_addr:08X} "
@@ -697,6 +782,23 @@ def main(argv: list[str] | None = None) -> int:
             sock_abi = tr.read32(S_ABI_VER)
             sock_vendor = tr.read32(S_VENDOR_ID)
             sock_kid = tr.read32(S_KERNEL_ID)
+            dcmd_after_boot = tr.read32(REG_PCIE_DCMD) & 0xFFFF
+            dcmd_restore: dict[str, Any] | None = None
+            if dcmd_before != 0 and dcmd_after_boot != dcmd_before:
+                dcmd_restore = restore_ep_dcmd_if_supported(tr, dcmd_before)
+                if dcmd_restore["supported"]:
+                    print(
+                        f"DCMD_RESTORE: pre=0x{dcmd_before:04X} post_boot=0x{dcmd_after_boot:04X} "
+                        f"-> after={dcmd_restore['dcmd_after']} ok={dcmd_restore['ok']} "
+                        f"status={dcmd_restore['status_reg']}",
+                        flush=True,
+                    )
+                else:
+                    print(
+                        f"DCMD_RESTORE_SKIPPED: pre=0x{dcmd_before:04X} post_boot=0x{dcmd_after_boot:04X} "
+                        f"(unsupported cap={dcmd_restore['cap_reg']})",
+                        flush=True,
+                    )
             mb_info = {
                 "boot_byte_addr": f"0x{boot_addr:08X}",
                 "recovery_s": mb_elapsed,
@@ -710,6 +812,9 @@ def main(argv: list[str] | None = None) -> int:
                 "sock_abi_ver": f"0x{sock_abi:08X}",
                 "sock_vendor": f"0x{sock_vendor:08X}",
                 "sock_kid": f"0x{sock_kid:08X}",
+                "dcmd_before": f"0x{dcmd_before:04X}",
+                "dcmd_after_boot": f"0x{dcmd_after_boot:04X}",
+                "dcmd_restore": dcmd_restore,
                 "lm73_post_c": round(pcb_post_mb, 2),
                 "pci_info": tr.get_info(),
             }

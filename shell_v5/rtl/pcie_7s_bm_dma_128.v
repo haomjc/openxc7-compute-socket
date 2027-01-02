@@ -1346,7 +1346,7 @@ module pcie_7s_bm_dma_128 #(
                                : 4'd8;
     wire [3:0]  rem_cap_b8     = u_bursts_rem_ge8_q ? 4'd8 : {1'b0, u_bursts_rem_q[2:0]};
     wire [3:0]  max_mrd_b      = u_lb_mode_q ? 4'd4
-                               : (u_mrrs_code_q == 3'd0) ? 4'd2
+                               : (!u_mps_256_q || u_mrrs_code_q == 3'd0) ? 4'd2
                                : (u_mrrs_code_q == 3'd1) ? 4'd4
                                : 4'd8;
     wire [3:0]  h2c_req_b      = min3_b4(max_mrd_b, rem_cap_b8, dist_cap_b8);
