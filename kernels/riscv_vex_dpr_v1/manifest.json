@@ -1,0 +1,74 @@
+{
+  "name": "riscv_vex_dpr_v1",
+  "version": "1.0.0",
+  "license": "MIT",
+  "vendor_id": "0x4F50454E",
+  "kernel_id": "0x52563332",
+  "enable_ch0": true,
+  "enable_ch1": false,
+  "enable_axis": false,
+  "target_clk_mhz": 100.0,
+  "dpr_mode": true,
+  "dpr_decoupler_mode": 2,
+  "pr_window": [
+    156,
+    261,
+    304,
+    311
+  ],
+  "dpr_firewall": {
+    "half": 1,
+    "row": 1,
+    "col_min": 62,
+    "col_max": 122,
+    "allow_bt1": 1,
+    "bt1_col_min": 6,
+    "bt1_col_max": 11
+  },
+  "rtl_files": [
+    "../../contract/wb32_to_native512_rmw_bridge.v",
+    "../riscv_vex_v1/VexRiscv_Full.v",
+    "../riscv_vex_v1/riscv_bar0_console_clint.v",
+    "../riscv_vex_v1/compute_kernel_top.v"
+  ],
+  "description": "Large-window X1Y2 DPR RV32IM VexRiscv_Full kernel (100 MHz, CH0 ECC DDR3, MODE=2 skid decoupler, BT=0+BT=1 firewall).",
+  "csr_region": {
+    "x0": 49,
+    "y0": 150,
+    "x1": 87,
+    "y1": 239,
+    "min_factor": 2.0
+  },
+  "ch0_region": {
+    "x0": 0,
+    "y0": 20,
+    "x1": 63,
+    "y1": 139,
+    "min_factor": 2.2
+  },
+  "ch0_bram_region": {
+    "bx": [
+      1,
+      2
+    ],
+    "sy0": 35,
+    "sy1": 104,
+    "min_sites": 16
+  },
+  "c0_sock_sys_region": {
+    "x0": 64,
+    "y0": 50,
+    "x1": 91,
+    "y1": 149,
+    "min_factor": 2.0
+  },
+  "c0_sock_bram_region": {
+    "bx": [
+      3,
+      4,
+      5
+    ],
+    "sy0": 50,
+    "sy1": 149
+  }
+}

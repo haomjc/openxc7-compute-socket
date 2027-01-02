@@ -383,5 +383,236 @@ class TestGenPartialBit(unittest.TestCase):
         )
         self.assertEqual(reserve, [])
 
+    def test_build_window_netlist_const_output_ports_pinned(self):
+        block = {
+            "modules": {
+                "compute_kernel_top": {
+                    "ports": {
+                        "clk": {"direction": "input", "bits": [2]},
+                        "o_m0_req_we": {"direction": "output", "bits": ["0"]},
+                        "o_m0_rd_ready": {"direction": "output", "bits": ["1"]},
+                        "o_m1_req_we": {"direction": "output", "bits": ["0"]},
+                    },
+                    "cells": {"u_ff": {"type": "FDRE", "connections": {"C": [2]}}},
+                }
+            }
+        }
+        harness = {
+            "modules": {
+                "ypcb_pcie_x8_dual_ddr3_socket_top": {
+                    "netnames": {
+                        "comp_clk": {"bits": [10]},
+                        "kd_m0_req_we": {"bits": [11]},
+                        "kd_m0_rd_ready": {"bits": [12]},
+                        "kd_m1_req_we": {"bits": [13]},
+                    },
+                    "cells": {
+                        "u_compute_zone.u_ff": {
+                            "type": "FDRE",
+                            "connections": {"C": [10]},
+                        }
+                    },
+                }
+            }
+        }
+        window_map = {
+            "wires": {
+                "T/CLK": "N_CLK",
+                "T/WE": "N_WE",
+                "T/RDY": "N_RDY",
+            },
+            "nodes": {
+                "N_CLK": {"in": "X0Y0/PIN.CLK", "out": "X0Y0/POUT.CLK"},
+                "N_WE": {"in": "X0Y0/PIN.WE", "out": "X0Y0/POUT.WE"},
+                "N_RDY": {"in": "X0Y0/PIN.RDY", "out": "X0Y0/POUT.RDY"},
+            },
+        }
+        iface = [
+            "comp_clk\tin\tT/CLK",
+            "kd_m0_req_we\tout\tT/WE",
+            "kd_m0_rd_ready\tout\tT/RDY",
+        ]
+        out_nl, reserve, rep = gpb.build_window_netlist(block, harness, iface, window_map)
+        cells = out_nl["modules"]["compute_kernel_top"]["cells"]
+        self.assertEqual(cells["partpin_out_o_m0_req_we_0"]["type"], "PARTPIN_OUT")
+        self.assertEqual(cells["partpin_out_o_m0_req_we_0"]["connections"], {"I": ["0"]})
+        self.assertEqual(cells["partpin_out_o_m0_req_we_0"]["attributes"]["BEL"], "X0Y0/POUT.WE")
+        self.assertEqual(cells["partpin_out_o_m0_rd_ready_0"]["type"], "PARTPIN_OUT")
+        self.assertEqual(cells["partpin_out_o_m0_rd_ready_0"]["connections"], {"I": ["1"]})
+        self.assertEqual(cells["partpin_out_o_m0_rd_ready_0"]["attributes"]["BEL"], "X0Y0/POUT.RDY")
+        self.assertNotIn("partpin_out_o_m1_req_we_0", cells)
+        self.assertEqual(reserve, [])
+        self.assertEqual(rep["const_output_bits_pinned"], 2)
+        self.assertEqual(rep["used_port_bits_pinned"], 3)
+        self.assertEqual(rep["unused_port_bits_skipped"], 1)
+
+
+    def test_build_window_netlist_multi_out_crossings_all_pinned(self):
+        block = {
+            "modules": {
+                "compute_kernel_top": {
+                    "ports": {
+                        "clk": {"direction": "input", "bits": [2]},
+                        "o_req_valid": {"direction": "output", "bits": [3]},
+                    },
+                    "cells": {"u_ff": {"type": "FDRE", "connections": {"C": [2], "Q": [3]}}},
+                }
+            }
+        }
+        harness = {
+            "modules": {
+                "ypcb_pcie_x8_dual_ddr3_socket_top": {
+                    "netnames": {"comp_clk": {"bits": [10]}, "kd_req_valid": {"bits": [11]}},
+                    "cells": {"u_compute_zone.u_ff": {"type": "FDRE", "connections": {"C": [10], "Q": [11]}}},
+                }
+            }
+        }
+        window_map = {
+            "wires": {
+                "T/CLK": "N_CLK",
+                "T/OV0": "N_OV0",
+                "T/OV0_ALIAS": "N_OV0",
+                "T/OV1": "N_OV1",
+                "T/OV2": "N_OV2",
+            },
+            "nodes": {
+                "N_CLK": {"in": "X0Y0/PIN.CLK", "out": "X0Y0/POUT.CLK"},
+                "N_OV0": {"in": "X0Y0/PIN.OV0", "out": "X0Y0/POUT.OV0"},
+                "N_OV1": {"in": "X0Y0/PIN.OV1", "out": "X0Y0/POUT.OV1"},
+                "N_OV2": {"in": "X0Y0/PIN.OV2", "out": "X0Y0/POUT.OV2"},
+            },
+        }
+        iface = [
+            "comp_clk	in	T/CLK",
+            "kd_req_valid	out	T/OV0",
+            "kd_req_valid	out	T/OV0_ALIAS",
+            "kd_req_valid	out	T/OV1",
+            "kd_req_valid	out	T/OV2",
+        ]
+        out_nl, reserve, rep = gpb.build_window_netlist(block, harness, iface, window_map)
+        cells = out_nl["modules"]["compute_kernel_top"]["cells"]
+        self.assertEqual(cells["partpin_out_o_req_valid_0"]["attributes"]["BEL"], "X0Y0/POUT.OV0")
+        self.assertEqual(cells["partpin_out_o_req_valid_0_1"]["attributes"]["BEL"], "X0Y0/POUT.OV1")
+        self.assertEqual(cells["partpin_out_o_req_valid_0_2"]["attributes"]["BEL"], "X0Y0/POUT.OV2")
+        self.assertEqual(cells["partpin_out_o_req_valid_0_1"]["connections"], {"I": [3]})
+        self.assertEqual(reserve, [])
+        self.assertEqual(rep["extra_output_crossings_pinned"], 2)
+        self.assertEqual(rep["output_reexit_pinned"], 0)
+        self.assertEqual(rep["duplicate_crossings_reserved"], 0)
+
+    def test_build_window_netlist_output_out_reentry_reexit(self):
+        block = {
+            "modules": {
+                "compute_kernel_top": {
+                    "ports": {
+                        "clk": {"direction": "input", "bits": [2]},
+                        "o_wdata": {"direction": "output", "bits": [3]},
+                        "o_const": {"direction": "output", "bits": ["0"]},
+                    },
+                    "cells": {"u_ff": {"type": "FDRE", "connections": {"C": [2], "Q": [3]}}},
+                }
+            }
+        }
+        harness = {
+            "modules": {
+                "ypcb_pcie_x8_dual_ddr3_socket_top": {
+                    "netnames": {
+                        "comp_clk": {"bits": [10]},
+                        "kd_wdata": {"bits": [11]},
+                        "kd_const": {"bits": [12]},
+                    },
+                    "cells": {"u_compute_zone.u_ff": {"type": "FDRE", "connections": {"C": [10], "Q": [11]}}},
+                }
+            }
+        }
+        window_map = {
+            "wires": {
+                "T/CLK": "N_CLK",
+                "T/WD_OUT": "N_WD_OUT",
+                "T/WD_RE": "N_WD_RE",
+                "T/WD_RX": "N_WD_RX",
+                "T/CO_OUT": "N_CO_OUT",
+                "T/CO_RX": "N_CO_RX",
+            },
+            "nodes": {
+                "N_CLK": {"in": "X0Y0/PIN.CLK", "out": "X0Y0/POUT.CLK"},
+                "N_WD_OUT": {"in": "X0Y0/PIN.WD_OUT", "out": "X0Y0/POUT.WD_OUT"},
+                "N_WD_RE": {"in": "X0Y0/PIN.WD_RE", "out": "X0Y0/POUT.WD_RE"},
+                "N_WD_RX": {"in": "X0Y0/PIN.WD_RX", "out": "X0Y0/POUT.WD_RX"},
+                "N_CO_OUT": {"in": "X0Y0/PIN.CO_OUT", "out": "X0Y0/POUT.CO_OUT"},
+                "N_CO_RX": {"in": "X0Y0/PIN.CO_RX", "out": "X0Y0/POUT.CO_RX"},
+            },
+        }
+        iface = [
+            "comp_clk	in	T/CLK",
+            "kd_wdata	reexit	T/WD_RX",
+            "kd_wdata	out	T/WD_OUT",
+            "kd_wdata	reentry	T/WD_RE",
+            "kd_const	out	T/CO_OUT",
+            "kd_const	reexit	T/CO_RX",
+        ]
+        out_nl, reserve, rep = gpb.build_window_netlist(block, harness, iface, window_map)
+        cells = out_nl["modules"]["compute_kernel_top"]["cells"]
+        # 'out' must be pinned at k=0 and 'reexit' at k=1
+        self.assertEqual(cells["partpin_out_o_wdata_0"]["attributes"]["BEL"], "X0Y0/POUT.WD_OUT")
+        self.assertEqual(cells["partpin_out_o_wdata_0_1"]["attributes"]["BEL"], "X0Y0/POUT.WD_RX")
+        self.assertEqual(cells["partpin_out_o_const_0"]["attributes"]["BEL"], "X0Y0/POUT.CO_OUT")
+        self.assertEqual(cells["partpin_out_o_const_0_1"]["attributes"]["BEL"], "X0Y0/POUT.CO_RX")
+        self.assertEqual(cells["partpin_out_o_const_0_1"]["connections"], {"I": ["0"]})
+        self.assertEqual(reserve, ["X0Y0/PIN.WD_RE"])
+        self.assertEqual(rep["extra_output_crossings_pinned"], 2)
+        self.assertEqual(rep["output_reexit_pinned"], 2)
+        self.assertEqual(rep["reentry_reexit_reserved"], 1)
+        self.assertEqual(rep["iface_lines_total"], 6)
+
+    def test_build_window_netlist_input_in_reexit_reentry(self):
+        block = {
+            "modules": {
+                "compute_kernel_top": {
+                    "ports": {
+                        "clk": {"direction": "input", "bits": [2]},
+                        "i_rdata": {"direction": "input", "bits": [3]},
+                    },
+                    "cells": {"u_ff": {"type": "FDRE", "connections": {"C": [2], "D": [3]}}},
+                }
+            }
+        }
+        harness = {
+            "modules": {
+                "ypcb_pcie_x8_dual_ddr3_socket_top": {
+                    "netnames": {"comp_clk": {"bits": [10]}, "kd_rdata": {"bits": [11]}},
+                    "cells": {"u_compute_zone.u_ff": {"type": "FDRE", "connections": {"C": [10], "D": [11]}}},
+                }
+            }
+        }
+        window_map = {
+            "wires": {
+                "T/CLK": "N_CLK",
+                "T/RD_IN": "N_RD_IN",
+                "T/RD_RX": "N_RD_RX",
+                "T/RD_RE": "N_RD_RE",
+            },
+            "nodes": {
+                "N_CLK": {"in": "X0Y0/PIN.CLK", "out": "X0Y0/POUT.CLK"},
+                "N_RD_IN": {"in": "X0Y0/PIN.RD_IN", "out": "X0Y0/POUT.RD_IN"},
+                "N_RD_RX": {"in": "X0Y0/PIN.RD_RX", "out": "X0Y0/POUT.RD_RX"},
+                "N_RD_RE": {"in": "X0Y0/PIN.RD_RE", "out": "X0Y0/POUT.RD_RE"},
+            },
+        }
+        iface = [
+            "comp_clk	in	T/CLK",
+            "kd_rdata	in	T/RD_IN",
+            "kd_rdata	reexit	T/RD_RX",
+            "kd_rdata	reentry	T/RD_RE",
+        ]
+        out_nl, reserve, rep = gpb.build_window_netlist(block, harness, iface, window_map)
+        cells = out_nl["modules"]["compute_kernel_top"]["cells"]
+        self.assertEqual(cells["partpin_in_i_rdata_0"]["attributes"]["BEL"], "X0Y0/PIN.RD_IN")
+        self.assertNotIn("partpin_out_i_rdata_0", cells)
+        self.assertEqual(set(reserve), {"X0Y0/PIN.RD_RX", "X0Y0/PIN.RD_RE"})
+        self.assertEqual(rep["output_reexit_pinned"], 0)
+        self.assertEqual(rep["reentry_reexit_reserved"], 2)
+        self.assertEqual(rep["iface_lines_total"], 4)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

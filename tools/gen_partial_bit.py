@@ -1000,11 +1000,15 @@ def build_window_netlist(
         node_info = w_nodes[canon_node]
         bel_in = node_info["in"]
         bel_out = node_info["out"]
-        if cls in ("reentry", "reexit"):
+        if cls == "reentry":
             reentry_count += 1
             reserved_bels.add(bel_in)
             continue
         hbit, pkey = _resolve_iface_net_to_bit(net_name, hmod, bit_to_port)
+        if cls == "reexit" and not (pkey is not None and pkey[2] == "output"):
+            reentry_count += 1
+            reserved_bels.add(bel_in)
+            continue
         is_canon_name = False
         if hbit is not None and hbit in bit_to_canon:
             cn_expect = bit_to_canon[hbit]
@@ -1029,8 +1033,8 @@ def build_window_netlist(
             unmatched.append(ent)
             continue
         port_name, idx, pdir = pkey
-        exp_cls = "in" if pdir == "input" else "out"
-        if ent["cls"] != exp_cls:
+        valid_cls = ("in",) if pdir == "input" else ("out", "reexit")
+        if ent["cls"] not in valid_cls:
             reserved_bels.add(ent["bel_in"])
             continue
         grouped.setdefault((port_name, idx), []).append(ent)
@@ -1038,6 +1042,9 @@ def build_window_netlist(
     pinned_bels: set[str] = set()
     pinned_records: list[dict[str, Any]] = []
     used_port_bits_total = 0
+    const_output_bits_pinned = 0
+    extra_output_crossings_pinned = 0
+    output_reexit_pinned = 0
     unused_port_bits_skipped = 0
     duplicate_crossings_reserved = 0
 
@@ -1047,27 +1054,32 @@ def build_window_netlist(
         if pdir not in ("input", "output"):
             raise ValueError(f"Unsupported port direction '{pdir}' on '{port_name}'")
         for idx, b in enumerate(pbits):
-            is_used = isinstance(b, int) and (b in used_bits)
             cands = grouped.get((port_name, idx), [])
+            is_const_out = (pdir == "output") and (b in ("0", "1")) and bool(cands)
+            is_used = (isinstance(b, int) and (b in used_bits)) or is_const_out
             if not is_used:
                 unused_port_bits_skipped += 1
                 for c in cands:
                     reserved_bels.add(c["bel_in"])
                 continue
             used_port_bits_total += 1
+            if is_const_out:
+                const_output_bits_pinned += 1
             if not cands:
                 raise ValueError(
                     f"Used block port '{port_name}[{idx}]' ({pdir}) has no valid '{'in' if pdir == 'input' else 'out'}' "
                     f"crossing in pr_interface!"
                 )
-            cands_sorted = sorted(cands, key=lambda e: (0 if e["is_canon_name"] else 1, e["net"], e["tile_wire"]))
-            chosen = cands_sorted[0]
-            bel = chosen["bel_in"] if pdir == "input" else chosen["bel_out"]
-            if bel in pinned_bels:
-                raise ValueError(f"BEL '{bel}' pinned twice while mapping '{port_name}[{idx}]'")
-            pinned_bels.add(bel)
-
+            cands_sorted = sorted(
+                cands,
+                key=lambda e: (0 if e["is_canon_name"] else 1, 0 if e["cls"] != "reexit" else 1, e["net"], e["tile_wire"]),
+            )
             if pdir == "input":
+                chosen = cands_sorted[0]
+                bel = chosen["bel_in"]
+                if bel in pinned_bels:
+                    raise ValueError(f"BEL '{bel}' pinned twice while mapping '{port_name}[{idx}]'")
+                pinned_bels.add(bel)
                 cname = f"partpin_in_{port_name}_{idx}"
                 block_cells[cname] = {
                     "type": "PARTPIN_IN",
@@ -1075,27 +1087,54 @@ def build_window_netlist(
                     "connections": {"O": [b]},
                     "attributes": {"BEL": bel},
                 }
+                pinned_records.append({
+                    "port": port_name,
+                    "idx": idx,
+                    "dir": pdir,
+                    "cls": chosen["cls"],
+                    "bel": bel,
+                    "net": chosen["net"],
+                    "tile_wire": chosen["tile_wire"],
+                    "canon_node": chosen["canon_node"],
+                })
+                for extra in cands_sorted[1:]:
+                    reserved_bels.add(extra["bel_in"])
+                    duplicate_crossings_reserved += 1
             else:
-                cname = f"partpin_out_{port_name}_{idx}"
-                block_cells[cname] = {
-                    "type": "PARTPIN_OUT",
-                    "port_directions": {"I": "input"},
-                    "connections": {"I": [b]},
-                    "attributes": {"BEL": bel},
-                }
-            pinned_records.append({
-                "port": port_name,
-                "idx": idx,
-                "dir": pdir,
-                "bel": bel,
-                "net": chosen["net"],
-                "tile_wire": chosen["tile_wire"],
-                "canon_node": chosen["canon_node"],
-            })
-
-            for extra in cands_sorted[1:]:
-                reserved_bels.add(extra["bel_in"])
-                duplicate_crossings_reserved += 1
+                # Output port: drive every unique canonical crossing node (both 'out' and output 'reexit')
+                seen_nodes: set[str] = set()
+                unique_cands: list[dict[str, Any]] = []
+                for c in cands_sorted:
+                    if c["canon_node"] in seen_nodes:
+                        continue
+                    seen_nodes.add(c["canon_node"])
+                    unique_cands.append(c)
+                for k, chosen in enumerate(unique_cands):
+                    bel = chosen["bel_out"]
+                    if bel in pinned_bels:
+                        raise ValueError(f"BEL '{bel}' pinned twice while mapping '{port_name}[{idx}]'")
+                    pinned_bels.add(bel)
+                    cname = f"partpin_out_{port_name}_{idx}" if k == 0 else f"partpin_out_{port_name}_{idx}_{k}"
+                    block_cells[cname] = {
+                        "type": "PARTPIN_OUT",
+                        "port_directions": {"I": "input"},
+                        "connections": {"I": [b]},
+                        "attributes": {"BEL": bel},
+                    }
+                    pinned_records.append({
+                        "port": port_name,
+                        "idx": idx,
+                        "dir": pdir,
+                        "cls": chosen["cls"],
+                        "bel": bel,
+                        "net": chosen["net"],
+                        "tile_wire": chosen["tile_wire"],
+                        "canon_node": chosen["canon_node"],
+                    })
+                    if k >= 1:
+                        extra_output_crossings_pinned += 1
+                    if chosen["cls"] == "reexit":
+                        output_reexit_pinned += 1
 
     unmatched_reserved = 0
     for ent in unmatched:
@@ -1125,6 +1164,9 @@ def build_window_netlist(
         "iface_lines_total": len(parsed_ifaces) + reentry_count,
         "reentry_reexit_reserved": reentry_count,
         "used_port_bits_pinned": used_port_bits_total,
+        "const_output_bits_pinned": const_output_bits_pinned,
+        "extra_output_crossings_pinned": extra_output_crossings_pinned,
+        "output_reexit_pinned": output_reexit_pinned,
         "unused_port_bits_skipped": unused_port_bits_skipped,
         "duplicate_crossings_reserved": duplicate_crossings_reserved,
         "unmatched_crossings_reserved": unmatched_reserved,

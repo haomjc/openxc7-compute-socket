@@ -125,6 +125,29 @@ def _generate_pre_place(template_path: Path, out_path: Path, manifest: dict) -> 
     # 2. Recognize compute kernel + clock-domain-split Compute Socket CDC bridges
     old_owner = '    elif (\n        "u_compute_zone" in cn\n        or "compute_zone_anchor" in src\n        or (ct in FF_JSON_TYPES and (cbit == d0_bit or cbit == d1_bit))\n    ):'
     if dpr_mode:
+        dec_owner_snippet = (
+            '    elif "u_pr_decoupler" in cn:\n'
+            '        if ct in FF_JSON_TYPES or ct in COMB_JSON_TYPES:\n'
+            '            json_owner[cn] = "c0_sock_sys"\n'
+            '    elif "u_sock_csr_cdc" in cn:\n'
+            '        if ct in FF_JSON_TYPES or ct in COMB_JSON_TYPES:\n'
+            '            json_owner[cn] = "csr"\n'
+            if (manifest["enable_ch0"] and not manifest["enable_ch1"])
+            else (
+                '    elif "u_pr_decoupler" in cn and ("m0" in cn or "ch0" in cn):\n'
+                '        if ct in FF_JSON_TYPES or ct in COMB_JSON_TYPES:\n'
+                '            json_owner[cn] = "c0_sock_sys"\n'
+                '    elif "u_pr_decoupler" in cn and ("m1" in cn or "ch1" in cn):\n'
+                '        if ct in FF_JSON_TYPES or ct in COMB_JSON_TYPES:\n'
+                '            json_owner[cn] = "c1_sock_sys"\n'
+                '    elif "u_pr_decoupler" in cn and "axis" in cn:\n'
+                '        if ct in FF_JSON_TYPES or ct in COMB_JSON_TYPES:\n'
+                '            json_owner[cn] = "dma_125m"\n'
+                '    elif "u_sock_csr_cdc" in cn or "u_pr_decoupler" in cn:\n'
+                '        if ct in FF_JSON_TYPES or ct in COMB_JSON_TYPES:\n'
+                '            json_owner[cn] = "csr"\n'
+            )
+        )
         new_owner = (
             '    elif "u_sock_axis_cdc" in cn:\n'
             '        if ct in FF_JSON_TYPES or ct in COMB_JSON_TYPES:\n'
@@ -135,10 +158,8 @@ def _generate_pre_place(template_path: Path, out_path: Path, manifest: dict) -> 
             '    elif "u_sock_c1_cdc" in cn:\n'
             '        if ct in FF_JSON_TYPES or ct in COMB_JSON_TYPES:\n'
             '            json_owner[cn] = "c1_sock_sys"\n'
-            '    elif "u_sock_csr_cdc" in cn or "u_pr_decoupler" in cn:\n'
-            '        if ct in FF_JSON_TYPES or ct in COMB_JSON_TYPES:\n'
-            '            json_owner[cn] = "csr"\n'
-            '    elif "jtag_bscan_axil_bridge" in src or "u_jtag" in cn:\n'
+            + dec_owner_snippet
+            + '    elif "jtag_bscan_axil_bridge" in src or "u_jtag" in cn:\n'
             '        if ct in FF_JSON_TYPES and cbit == ctrl_bit:\n'
             '            json_owner[cn] = "csr"\n'
             '    elif "u_compute_zone" in cn:'
@@ -380,8 +401,9 @@ print(f"PRE_PLACE_COMPUTE_DSP_COUNT={{len(compute_dsp_cells)}}", flush=True)
                 "else:\n"
                 '    print(f"PRE_PLACE_DPR_SKIP compute_region -> delegated to $PR_WINDOW {PR_WINDOW}", flush=True)'
             )
-        if old_comp_reg in src and old_csr_reg in src:
+        if old_comp_reg in src:
             src = src.replace(old_comp_reg, new_comp_reg, 1)
+        if old_csr_reg in src:
             src = src.replace(old_csr_reg, new_csr_reg, 1)
 
     if smbus_cfg:
@@ -475,8 +497,26 @@ print(f"PRE_PLACE_COMPUTE_DSP_COUNT={{len(compute_dsp_cells)}}", flush=True)
         "pcie_user_region": (148, 186, 169, 243),
         "pipe_region": (170, 200, 189, 290),
     }
+    c0_sys_cfg = manifest.get("c0_sock_sys_region")
+    if c0_sys_cfg:
+        c0_sys_box = (int(c0_sys_cfg["x0"]), int(c0_sys_cfg["y0"]), int(c0_sys_cfg["x1"]), int(c0_sys_cfg["y1"]))
+        c0_sys_mf = float(c0_sys_cfg.get("min_factor", 2.0))
+    else:
+        c0_sys_box = (ch0_box[2] + 1, 60, 87, c0_sys_y1)
+        c0_sys_mf = 2.0
+    c0_sbram_cfg = manifest.get("c0_sock_bram_region")
+    c0_sbram_bx = tuple(int(v) for v in c0_sbram_cfg["bx"]) if c0_sbram_cfg else (3, 4, 5)
+    c0_sbram_sy0 = int(c0_sbram_cfg["sy0"]) if c0_sbram_cfg else 80
+    c0_sbram_sy1 = int(c0_sbram_cfg["sy1"]) if c0_sbram_cfg else 184
+    c0_sys_apply = (
+        f'apply_region("c0_sock_sys_region", "c0_sock_sys", {c0_sys_box[0]}, {c0_sys_box[1]}, {c0_sys_box[2]}, {c0_sys_box[3]}, {c0_sys_mf})'
+        if c0_sys_cfg
+        else f'apply_region("c0_sock_sys_region", "c0_sock_sys", ch0_x1 + 1, 60, 87, {c0_sys_y1}, 2.0)'
+    )
     if manifest["enable_ch0"]:
-        slice_regions["c0_sock_sys_region"] = (ch0_box[2] + 1, 60, 87, c0_sys_y1)
+        slice_regions["c0_sock_sys_region"] = c0_sys_box
+    if dpr_mode:
+        slice_regions.pop("compute_region", None)
     if manifest["enable_ch1"]:
         slice_regions["c1_sock_sys_region"] = (64, 260, 87, 339)
 
@@ -507,6 +547,11 @@ print(f"PRE_PLACE_COMPUTE_DSP_COUNT={{len(compute_dsp_cells)}}", flush=True)
         f"(v{manifest['version']}, license={manifest['license']})\n"
         + dpr_header
     )
+    dsp_footer_block = (
+        'if compute_dsp_cells:\n    print(f"PRE_PLACE_DPR_SKIP compute_dsp_region ({len(compute_dsp_cells)} cells) -> delegated to $PR_WINDOW {PR_WINDOW}", flush=True)'
+        if dpr_mode
+        else dsp_section
+    )
     footer = f"""
 def _apply_bram_subregion(rname, cells_list, bx_set, sy_min, sy_max):
     if not cells_list:
@@ -533,7 +578,7 @@ def _apply_bram_subregion(rname, cells_list, bx_set, sy_min, sy_max):
     print(f"PRE_PLACE_REGION {{rname}}: bx in {{sorted(bx_set)}} sy={{sy_min}}..{{sy_max}} r36={{n_b36}} (req {{req_r36}}) r18={{n_b18}} (req {{req_r18}}) constrained={{len(cells_list)}}", flush=True)
 
 if reg_cells.get("c0_sock_sys"):
-    apply_region("c0_sock_sys_region", "c0_sock_sys", ch0_x1 + 1, 60, 87, {c0_sys_y1}, 2.0)
+    {c0_sys_apply}
 if reg_cells.get("c1_sock_sys"):
     apply_region("c1_sock_sys_region", "c1_sock_sys", ch1_x1 + 1, 260, 87, 339, 2.0)
 
@@ -541,11 +586,14 @@ if compute_bram_cells:
     c0_sock_brams = [c for c in compute_bram_cells if "u_sock_c0_cdc" in str(c)]
     c1_sock_brams = [c for c in compute_bram_cells if "u_sock_c1_cdc" in str(c)]
     other_comp_brams = [c for c in compute_bram_cells if c not in c0_sock_brams and c not in c1_sock_brams]
-    _apply_bram_subregion("c0_sock_bram_region", c0_sock_brams, (3, 4, 5), 80, 184)
+    _apply_bram_subregion("c0_sock_bram_region", c0_sock_brams, {c0_sbram_bx!r}, {c0_sbram_sy0}, {c0_sbram_sy1})
     _apply_bram_subregion("c1_sock_bram_region", c1_sock_brams, (3, 4, 5), 190, 310)
-    _apply_bram_subregion("compute_bram_region", other_comp_brams, {bram_bx!r}, {bram_sy0}, {bram_sy1})
+    if not DPR_MODE:
+        _apply_bram_subregion("compute_bram_region", other_comp_brams, {bram_bx!r}, {bram_sy0}, {bram_sy1})
+    elif other_comp_brams:
+        print(f"PRE_PLACE_DPR_SKIP compute_bram_region ({{len(other_comp_brams)}} cells) -> delegated to $PR_WINDOW {{PR_WINDOW}}", flush=True)
 
-{dsp_section}
+{dsp_footer_block}
 """
     out_path.write_text(header + src + footer, encoding="utf-8", newline="\n")
 
@@ -632,14 +680,43 @@ def main() -> int:
         if not isinstance(raw_win, list) or len(raw_win) != 4:
             raise ValueError(f"dpr_mode requires manifest pr_window=[x0,y0,x1,y1], got {raw_win!r}")
         pr_window = [int(v) for v in raw_win]
+        dec_mode = int(manifest.get("dpr_decoupler_mode", 0))
+        if dec_mode not in (0, 1, 2):
+            raise ValueError(f"Unsupported dpr_decoupler_mode {dec_mode!r} (expected 0, 1, or 2)")
+        fw_cfg = manifest.get("dpr_firewall")
+        dpr_defs = [
+            "`define SOCK_DPR_MODE 1",
+            f"`define SOCK_PR_WIN_X0 {pr_window[0]}",
+            f"`define SOCK_PR_WIN_Y0 {pr_window[1]}",
+            f"`define SOCK_PR_WIN_X1 {pr_window[2]}",
+            f"`define SOCK_PR_WIN_Y1 {pr_window[3]}",
+            f"`define SOCK_PR_DEC_MODE {dec_mode}",
+        ]
+        if fw_cfg is not None:
+            if not isinstance(fw_cfg, dict):
+                raise ValueError(f"dpr_firewall must be a dict, got {fw_cfg!r}")
+            for req_fw in ("half", "row", "col_min", "col_max"):
+                if req_fw not in fw_cfg:
+                    raise ValueError(f"dpr_firewall missing required key {req_fw!r}")
+            fw_half = int(fw_cfg["half"])
+            fw_row = int(fw_cfg["row"])
+            fw_cmin = int(fw_cfg["col_min"])
+            fw_cmax = int(fw_cfg["col_max"])
+            fw_abt1 = 1 if fw_cfg.get("allow_bt1", 0) else 0
+            fw_b1min = int(fw_cfg.get("bt1_col_min", 0))
+            fw_b1max = int(fw_cfg.get("bt1_col_max", 0))
+            dpr_defs.extend([
+                f"`define SOCK_ICAP_HALF {fw_half}",
+                f"`define SOCK_ICAP_ROW {fw_row}",
+                f"`define SOCK_ICAP_COL_MIN {fw_cmin}",
+                f"`define SOCK_ICAP_COL_MAX {fw_cmax}",
+                f"`define SOCK_ICAP_ALLOW_BT1 {fw_abt1}",
+                f"`define SOCK_ICAP_BT1_COL_MIN {fw_b1min}",
+                f"`define SOCK_ICAP_BT1_COL_MAX {fw_b1max}",
+            ])
         vh_text = vh_text.replace(
             "`endif\n",
-            "`define SOCK_DPR_MODE 1\n"
-            f"`define SOCK_PR_WIN_X0 {pr_window[0]}\n"
-            f"`define SOCK_PR_WIN_Y0 {pr_window[1]}\n"
-            f"`define SOCK_PR_WIN_X1 {pr_window[2]}\n"
-            f"`define SOCK_PR_WIN_Y1 {pr_window[3]}\n"
-            "`endif\n",
+            "\n".join(dpr_defs) + "\n`endif\n",
             1,
         )
     frontend_meta = {
@@ -677,6 +754,8 @@ def main() -> int:
         dpr_cfg = {
             "dpr_mode": True,
             "pr_window": pr_window,
+            "dpr_decoupler_mode": int(manifest.get("dpr_decoupler_mode", 0)),
+            "dpr_firewall": manifest.get("dpr_firewall"),
             "pr_cells_prefix": "u_compute_zone.",
             "static_cdc_prefixes": [
                 "u_sock_csr_cdc",

@@ -77,6 +77,19 @@ Verified end-to-end over PCIe with zero JTAG using `shell_v5/rtl/icap_dpr_ctrl.v
 | Live A ↔ B DPR swaps | **10 / 10 PASS** (`29,231` words / `427.25–443.69 ms` per swap, `KID=0xD0A00001` `step=+1` ↔ `0xD0B00002` `step=+7`, `CH0+CH1` 1 MiB persistence PASS, `0` ECC, `LM73 = 39.75–40.0 °C`) |
 | Mid-row `FDRI` flush finding | **`FLUSH_FRAMES=1`** (`101` words): commits `COL_MAX/last_minor` without overwriting live static `COL_MAX+1/minor=0` (use 2 frames only at row boundaries) |
 
+### Large-Window `X1Y2` RISC-V Dynamic Partial Reconfiguration (`riscv_vex_dpr_v1` ↔ `pr_ch0_xor_v1`)
+
+Verified live over pure PCIe (zero JTAG) on `XC7K480T-2` using 100% open-source tooling (`Yosys` → `nextpnr-himbaechel` + `prwin` → `fasm2frames` → `xc7frames2bit` → `tools/gen_partial_bit.py` + `host/hil_verify_riscv_dpr.py`):
+
+| Metric | Measured Result |
+| --- | --- |
+| PR window (`X1Y2`) | `pr_window=[156, 261, 304, 311]` (`SLICE_X92..189, Y100..149`: `4,900` SLICEs / `19,600` LUT6 / `39,200` FF / `60` RAMB36E1 / `120` DSP48E1) |
+| Frame geometry & `REG_ICAP_DPR_WIN` | `BT=0 col 62..122` (`2,100` frames) + `BT=1 col 6..11` (`768` frames) = **`2,868` frames** (`1,159,672 B` / `289,918` words, `0x8210F87A`, `ALLOW_BT1=1`) |
+| Static harness timing (`seed 8`) | `comp_clk=121.39`, `controller_clk=141.68`, `dma_clk_125m=148.32`, `user_clk_out=275.86`, `clk200_0=405.19`, `clk200_1=457.04`, `icap_clk_20m=135.21`, `PIPE_OOBCLK_IN=340.37 MHz` |
+| Standalone window builds | `riscv_vex_dpr_v1` (`128.55 MHz`, `10` iter `router2`, `10` RAMB18 halves / `4` DSP48E1), `pr_ch0_xor_v1` (`218.05 MHz`, `0` BRAM / `0` DSP, `513` const outputs + `62` multi-`out` + `2` output-`reexit` crossings) |
+| `ICAPE2` readback & `BT=0`/`BT=1` firewall | `IDCODE=0x23751093`, `STAT=0x06107AFC`; `bt0_col61`, `bt0_col123`, `bt1_col5`, `bt1_col12`, `cmd_iprog` all `BLOCKED (0x0000001E)` |
+| Live `RV32 ↔ XOR` swaps | **3 round-trips (6 / 6 swaps) PASS** (`374.71–382.47 ms` per `1.16 MB` swap via BAR0 batch writes); RV32 prints `"HELLO YPCB RV32 OK\n"` + `0x9B497EAA` (`0.34–0.36 ms`); `pr_ch0_xor_v1` reads `0x9B497EAA` + 8-burst XOR digest; 1 MiB `CH0+CH1` persistence `0` mismatches, `ECC=0/0/0/0`, `LM73 = 41.50–41.75 °C` |
+
 ## Quick Start
 
 ### 1. Standalone Manifest Composition & RTL Simulation (Zero External IP)
@@ -87,7 +100,7 @@ Runs completely offline using only Python 3 and Icarus Verilog (`iverilog` + `vv
 ./shell_v5/build_soc_v5_socket.sh --sim-only
 ```
 
-This composes all single-kernel manifests (`kernel.json` and `manifest.json`, including `pr_mve_a`, `pr_mve_b`, and `riscv_vex_v1`) plus `combo_3k_v2`, syntax-checks generated `pre_place` scripts, and executes all standalone Icarus Verilog simulation suites (including `tb_pcie_dma_ext_cpld` 8/8, `tb_pcie_cfg_dcmd_restore`, `tb_icap_dpr_ctrl`, `tb_pr_decoupler`, `tb_wb32_to_native512_rmw_bridge`, and `tb_riscv_vex_v1`).
+This composes all single-kernel manifests (`kernel.json` and `manifest.json`, including `pr_mve_a`, `pr_mve_b`, and `riscv_vex_v1`) plus `combo_3k_v2`, syntax-checks generated `pre_place` scripts, and executes all standalone Icarus Verilog simulation suites (including `tb_pcie_dma_ext_cpld` 8/8, `tb_pcie_cfg_dcmd_restore`, `tb_icap_dpr_ctrl`, `tb_pr_decoupler`, `tb_wb32_to_native512_rmw_bridge`, `tb_riscv_vex_v1`, and `tb_pr_ch0_xor_v1`).
 
 ### 2. Full `XC7K480T` Synthesis, PnR & Bitstream Build
 
@@ -99,6 +112,7 @@ KERNEL=combo_3k_v2 TOOLCHAIN=himbaechel CHIPDB_DIR=/path/to/chipdb ./shell_v5/pn
 
 ## Related Upstream Contributions
 
+- [`openXC7/nextpnr#411`](https://github.com/openXC7/nextpnr/pull/411) — `xilinx`: avoid empty-window BRAM packing crash in PR builds
 - [`openXC7/nextpnr#399`](https://github.com/openXC7/nextpnr/pull/399) — `placer_heap`: clamp ctrl-set search to region and index sparse `constr_bels` tiles
 - [`openXC7/nextpnr#398`](https://github.com/openXC7/nextpnr/pull/398) — `router2`: opt-in soft congestion-weight restart with tail protection
 - [`openXC7/nextpnr#397`](https://github.com/openXC7/nextpnr/pull/397) — `docs`: note Kintex-7 `ICAP.IN_USE` support in PR guide
