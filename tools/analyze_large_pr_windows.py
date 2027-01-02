@@ -76,7 +76,7 @@ KERNEL_BUDGETS = {
 }
 
 WORDS_PER_FRAME = 101
-FLUSH_FRAMES = 2
+FLUSH_FRAMES = 1  # Live XC7K480T verified mid-row flush (prevents overwriting COL_MAX+1 minor=0)
 SLICE_RE = re.compile(r"^SLICE_X(\d+)Y(\d+)$")
 RAMB36_RE = re.compile(r"^RAMB36_X(\d+)Y(\d+)$")
 DSP48_RE = re.compile(r"^DSP48_X(\d+)Y(\d+)$")

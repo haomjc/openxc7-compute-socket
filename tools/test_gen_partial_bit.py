@@ -102,7 +102,10 @@ class TestGenPartialBit(unittest.TestCase):
             gpb.merge_fasm_text(harness, ["CLBLL_R_X10Y10.SLICEL_X0.A6LUT.INIT[0]"], win_tiles)
 
         with self.assertRaises(ValueError):
-            gpb.merge_fasm_text(harness, ["HCLK_L_X99Y182.ENABLE_BUFFER.HCLK_CK_BUFHCLK3"], win_tiles)
+            gpb.merge_fasm_text(harness, ["HCLK_L_X99Y182.ENABLE_BUFFER.HCLK_CK_BUFHCLK3"], win_tiles, comp_clk_tracks={2})
+
+        with self.assertRaises(ValueError):
+            gpb.merge_fasm_text(harness, ["HCLK_L_X99Y182.HCLK_CK_IN.GCLK0"], win_tiles)
 
         with self.assertRaises(ValueError):
             gpb.merge_fasm_text(
@@ -613,6 +616,72 @@ class TestGenPartialBit(unittest.TestCase):
         self.assertEqual(rep["output_reexit_pinned"], 0)
         self.assertEqual(rep["reentry_reexit_reserved"], 2)
         self.assertEqual(rep["iface_lines_total"], 4)
+
+
+    def test_merge_fasm_enable_buffer_track_enforcement(self):
+        harness = [
+            "CLBLL_L_X10Y10.A.LUT.INIT = 64'h0",
+            "CLBLL_L_X10Y10.B.LUT.INIT = 64'h1",
+            "HCLK_R_X10Y25.ENABLE_BUFFER.HCLK_CK_BUFHCLK2",
+        ]
+        win_ok = [
+            "CLBLL_L_X10Y10.C.LUT.INIT = 64'h2",
+            "HCLK_R_X10Y25.ENABLE_BUFFER.HCLK_CK_BUFHCLK0",
+        ]
+        merged, stats = gpb.merge_fasm_text(
+            harness, win_ok, {"CLBLL_L_X10Y10", "HCLK_R_X10Y25"}, comp_clk_tracks={0}
+        )
+        self.assertIn("HCLK_R_X10Y25.ENABLE_BUFFER.HCLK_CK_BUFHCLK0", merged)
+        self.assertIn("HCLK_R_X10Y25.ENABLE_BUFFER.HCLK_CK_BUFHCLK2", merged)
+        self.assertEqual(stats["window_hclk_leaves_added"], 1)
+
+        win_bad_track = ["HCLK_R_X10Y25.ENABLE_BUFFER.HCLK_CK_BUFHCLK2"]
+        # Identical static HCLK feature is skipped unchanged; a NEW feature on track 2 must raise.
+        win_bad_new = ["HCLK_R_X12Y25.ENABLE_BUFFER.HCLK_CK_BUFHCLK2"]
+        with self.assertRaises(ValueError):
+            gpb.merge_fasm_text(
+                harness, win_bad_new, {"CLBLL_L_X10Y10", "HCLK_R_X10Y25", "HCLK_R_X12Y25"}, comp_clk_tracks={0}
+            )
+        # Sanity: identical static feature is harmlessly unchanged
+        _m2, st2 = gpb.merge_fasm_text(harness, win_bad_track, {"CLBLL_L_X10Y10", "HCLK_R_X10Y25"}, comp_clk_tracks={0})
+        self.assertEqual(st2["window_hclk_unchanged"], 1)
+
+    def test_fast_window_only_matches_full_partial_bit_exact(self):
+        harness = [
+            "CLBLL_L_X1Y1.A.LUT.INIT = 64'hAAAA",
+            "CLBLL_L_X10Y10.A.LUT.INIT = 64'h1111",
+            "HCLK_R_X10Y25.ENABLE_BUFFER.HCLK_CK_BUFHCLK0",
+        ]
+        win = [
+            "CLBLL_L_X10Y10.B.LUT.INIT = 64'h2222",
+            "HCLK_R_X10Y25.HCLK_LEAF_CLK_B_TOP0.HCLK_CK_BUFHCLK0",
+        ]
+        win_tiles = {"CLBLL_L_X10Y10", "HCLK_R_X10Y25"}
+        wo_lines, wo_stats = gpb.merge_fasm_text(harness, win, win_tiles, comp_clk_tracks={0}, window_only=True)
+        self.assertEqual(wo_stats["window_only"], 1)
+        self.assertEqual(wo_stats["static_kept"], 0)
+        self.assertNotIn("CLBLL_L_X1Y1.A.LUT.INIT = 64'hAAAA", wo_lines)
+        self.assertIn("HCLK_R_X10Y25.ENABLE_BUFFER.HCLK_CK_BUFHCLK0", wo_lines)
+
+        cols = [{"bt": 0, "half": 1, "row": 1, "col": 10, "frames": 2}]
+        static_addr = gpb.make_far(0, 1, 1, 1, 0)
+        w0 = gpb.make_far(0, 1, 1, 10, 0)
+        static_fr = [0x12345678] * gpb.WORDS_PER_FRAME
+        win_fr = [0xDEADBEEF] * gpb.WORDS_PER_FRAME
+        harness_frames = {static_addr: static_fr}
+        merged_frames = {static_addr: static_fr, w0: win_fr}
+        window_frames = {w0: win_fr}
+
+        words_full, audit_full = gpb.build_partial_stream(harness_frames, merged_frames, cols)
+        words_fast, audit_fast = gpb.build_partial_stream_from_window_frames(window_frames, cols)
+        self.assertEqual(words_fast, words_full)
+        self.assertEqual(audit_fast["total_frames"], audit_full["total_frames"])
+        self.assertEqual(audit_fast["blank_zero_filled_frames"], 1)
+        self.assertEqual(audit_fast["mode"], "window_frames_sparse")
+
+        # Out-of-window non-zero frame must be rejected
+        with self.assertRaises(ValueError):
+            gpb.build_partial_stream_from_window_frames({w0: win_fr, static_addr: static_fr}, cols)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

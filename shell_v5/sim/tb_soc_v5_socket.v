@@ -153,6 +153,11 @@ module tb_soc_v5_socket;
         .o_bpi_cmd(), .o_bpi_start(), .o_bpi_addr(), .o_bpi_wdata(),
         .i_bpi_rdata(16'd0), .i_bpi_status_reg(16'd0), .i_bpi_busy(1'b0), .i_bpi_done(1'b0), .i_bpi_err(1'b0),
         .o_icap_bootaddr(), .o_icap_armed(), .o_icap_trig_tog(), .i_icap_busy_sync(1'b0), .i_icap_done_tog_sync(1'b0),
+        .o_icap_fw_en(), .o_icap_tx_clr(), .o_icap_tx_wr_en(), .o_icap_tx_wr_data(),
+        .i_icap_tx_full(1'b0), .i_icap_tx_count(9'd0),
+        .o_icap_rx_clr(), .o_icap_rx_rd_en(), .i_icap_rx_rd_data(32'd0), .i_icap_rx_empty(1'b1), .i_icap_rx_count(7'd0),
+        .o_icap_rd_start(), .o_icap_rd_count(),
+        .i_icap_dpr_busy(1'b0), .i_icap_fw_blocked_sticky(1'b0), .i_icap_last_rd_word(32'd0), .i_icap_dpr_win_word(32'h0100_982D),
         .o_dma_cmd_start(), .o_dma_cmd_dir(), .o_dma_cmd_loopback(), .o_dma_cmd_ch_sel(),
         .o_dma_cmd_split_cpld(), .o_dma_cmd_wire_only(), .o_dma_cmd_stream_bypass(),
         .o_dma_host_addr_lo(), .o_dma_host_addr_hi(), .o_dma_ddr_addr(), .o_dma_len_bytes(),
@@ -168,7 +173,10 @@ module tb_soc_v5_socket;
         .i_sock_csr_ack(sock_csr_ack), .i_sock_csr_rdata(sock_csr_rdata),
         .o_sock_soft_rst(sock_soft_rst), .o_sock_clr_sticky(sock_clr_sticky),
         .o_sock_c0_drain(sock_c0_drain), .o_sock_c1_drain(sock_c1_drain),
-        .i_sock_status_word(sock_status_word)
+        .o_sock_pr_decouple(),
+        .i_sock_status_word(sock_status_word),
+        .o_dcmd_rst_val(), .o_dcmd_rst_tog(),
+        .i_dcmd_rst_busy_sync(1'b0), .i_dcmd_rst_done_tog_sync(1'b0), .i_dcmd_rst_to_tog_sync(1'b0)
     );
 
     compute_socket_csr_cdc #(.TIMEOUT_CYCLES(256)) u_sock_csr_cdc (

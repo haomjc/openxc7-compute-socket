@@ -229,8 +229,20 @@ module ypcb_pcie_x8_dual_ddr3_socket_top #(
     wire         sock_csr_req, sock_csr_we, sock_csr_ack;
     wire [10:0]  sock_csr_addr;
     wire [31:0]  sock_csr_wdata, sock_csr_rdata;
-    wire         sock_soft_rst, sock_clr_sticky, sock_c0_drain, sock_c1_drain;
+    wire         sock_soft_rst, sock_clr_sticky, sock_c0_drain, sock_c1_drain, sock_pr_decouple;
     wire         comp_clk_alive, comp_rst_active, sock_timeout_sticky;
+    wire         pr_decoupled_sys;
+    wire         sock_axis_quiescent_unused;
+    (* ASYNC_REG = "TRUE" *) reg axis_quiescent_s1 = 1'b0, axis_quiescent_s2 = 1'b0;
+    always @(posedge controller_clk) begin
+        if (!sys_rst_n) begin
+            axis_quiescent_s1 <= 1'b0;
+            axis_quiescent_s2 <= 1'b0;
+        end else begin
+            axis_quiescent_s1 <= sock_axis_quiescent_unused;
+            axis_quiescent_s2 <= axis_quiescent_s1;
+        end
+    end
 
     wire         comp_rst_n;
     wire         k_csr_req, k_csr_we, k_csr_ack;
@@ -266,7 +278,11 @@ module ypcb_pcie_x8_dual_ddr3_socket_top #(
 
     wire sock_mem_quiescent = c0_sock_quiescent && c1_sock_quiescent;
     wire [31:0] sock_status_word = {
-        24'd0,
+        20'd0,
+        pr_decoupled_sys,
+        axis_quiescent_s2,
+        c1_cdc_quiescent_unused,
+        c0_cdc_quiescent_unused,
         (`SOCK_ENABLE_AXIS != 0),
         (`SOCK_ENABLE_CH1  != 0),
         (`SOCK_ENABLE_CH0  != 0),
@@ -363,45 +379,215 @@ module ypcb_pcie_x8_dual_ddr3_socket_top #(
         .i_sys_inflight  (c1_sock_inflight)
     );
 
+`ifdef SOCK_DPR_MODE
+    wire         kd_rst_n;
+    wire         kd_csr_req, kd_csr_we, kd_csr_ack;
+    wire [10:0]  kd_csr_addr;
+    wire [31:0]  kd_csr_wdata, kd_csr_rdata;
+    wire         kd_m0_req_valid, kd_m0_req_we, kd_m0_req_ready, kd_m0_wr_done, kd_m0_rd_valid, kd_m0_rd_ready;
+    wire [24:0]  kd_m0_req_addr;
+    wire [511:0] kd_m0_req_wdata, kd_m0_rd_data;
+    wire         kd_m1_req_valid, kd_m1_req_we, kd_m1_req_ready, kd_m1_wr_done, kd_m1_rd_valid, kd_m1_rd_ready;
+    wire [24:0]  kd_m1_req_addr;
+    wire [511:0] kd_m1_req_wdata, kd_m1_rd_data;
+    wire         kd_s_axis_valid, kd_s_axis_last, kd_s_axis_ready;
+    wire [255:0] kd_s_axis_data;
+    wire [31:0]  kd_s_axis_keep;
+    wire         kd_m_axis_valid, kd_m_axis_last, kd_m_axis_ready;
+    wire [255:0] kd_m_axis_data;
+    wire [31:0]  kd_m_axis_keep;
+
+`ifdef SOCK_PR_DEC_MODE
+    localparam integer PR_DEC_DATA_PLANE_MODE = `SOCK_PR_DEC_MODE;
+`else
+    localparam integer PR_DEC_DATA_PLANE_MODE = 0;
+`endif
+    (* keep_hierarchy = "yes" *)
+    pr_decoupler #(
+        .DATA_PLANE_MODE (PR_DEC_DATA_PLANE_MODE),
+        .ENABLE_CH0      (`SOCK_ENABLE_CH0),
+        .ENABLE_CH1      (`SOCK_ENABLE_CH1),
+        .ENABLE_AXIS     (`SOCK_ENABLE_AXIS)
+    ) u_pr_decoupler (
+        .sys_clk           (controller_clk),
+        .sys_rst_n         (sys_rst_n),
+        .comp_clk          (comp_clk),
+        .i_pr_decouple_sys (sock_pr_decouple),
+        .o_decoupled_sys   (pr_decoupled_sys),
+        .i_s_rst_n         (comp_rst_n),
+        .o_k_rst_n         (kd_rst_n),
+        .i_s_csr_req       (k_csr_req),
+        .i_s_csr_we        (k_csr_we),
+        .i_s_csr_addr      (k_csr_addr),
+        .i_s_csr_wdata     (k_csr_wdata),
+        .o_k_csr_req       (kd_csr_req),
+        .o_k_csr_we        (kd_csr_we),
+        .o_k_csr_addr      (kd_csr_addr),
+        .o_k_csr_wdata     (kd_csr_wdata),
+        .i_k_csr_ack       (kd_csr_ack),
+        .i_k_csr_rdata     (kd_csr_rdata),
+        .o_s_csr_ack       (k_csr_ack),
+        .o_s_csr_rdata     (k_csr_rdata),
+        .i_k_m0_req_valid  (kd_m0_req_valid),
+        .i_k_m0_req_we     (kd_m0_req_we),
+        .i_k_m0_req_addr   (kd_m0_req_addr),
+        .i_k_m0_req_wdata  (kd_m0_req_wdata),
+        .i_k_m0_rd_ready   (kd_m0_rd_ready),
+        .o_s_m0_req_valid  (m0_req_valid),
+        .o_s_m0_req_we     (m0_req_we),
+        .o_s_m0_req_addr   (m0_req_addr),
+        .o_s_m0_req_wdata  (m0_req_wdata),
+        .o_s_m0_rd_ready   (m0_rd_ready),
+        .i_s_m0_req_ready  (m0_req_ready),
+        .i_s_m0_wr_done    (m0_wr_done),
+        .i_s_m0_rd_valid   (m0_rd_valid),
+        .i_s_m0_rd_data    (m0_rd_data),
+        .o_k_m0_req_ready  (kd_m0_req_ready),
+        .o_k_m0_wr_done    (kd_m0_wr_done),
+        .o_k_m0_rd_valid   (kd_m0_rd_valid),
+        .o_k_m0_rd_data    (kd_m0_rd_data),
+        .i_k_m1_req_valid  (kd_m1_req_valid),
+        .i_k_m1_req_we     (kd_m1_req_we),
+        .i_k_m1_req_addr   (kd_m1_req_addr),
+        .i_k_m1_req_wdata  (kd_m1_req_wdata),
+        .i_k_m1_rd_ready   (kd_m1_rd_ready),
+        .o_s_m1_req_valid  (m1_req_valid),
+        .o_s_m1_req_we     (m1_req_we),
+        .o_s_m1_req_addr   (m1_req_addr),
+        .o_s_m1_req_wdata  (m1_req_wdata),
+        .o_s_m1_rd_ready   (m1_rd_ready),
+        .i_s_m1_req_ready  (m1_req_ready),
+        .i_s_m1_wr_done    (m1_wr_done),
+        .i_s_m1_rd_valid   (m1_rd_valid),
+        .i_s_m1_rd_data    (m1_rd_data),
+        .o_k_m1_req_ready  (kd_m1_req_ready),
+        .o_k_m1_wr_done    (kd_m1_wr_done),
+        .o_k_m1_rd_valid   (kd_m1_rd_valid),
+        .o_k_m1_rd_data    (kd_m1_rd_data),
+        .i_s_s_axis_valid  (k_s_axis_valid),
+        .i_s_s_axis_data   (k_s_axis_data),
+        .i_s_s_axis_keep   (k_s_axis_keep),
+        .i_s_s_axis_last   (k_s_axis_last),
+        .i_s_m_axis_ready  (k_m_axis_ready),
+        .o_k_s_axis_valid  (kd_s_axis_valid),
+        .o_k_s_axis_data   (kd_s_axis_data),
+        .o_k_s_axis_keep   (kd_s_axis_keep),
+        .o_k_s_axis_last   (kd_s_axis_last),
+        .o_k_m_axis_ready  (kd_m_axis_ready),
+        .i_k_s_axis_ready  (kd_s_axis_ready),
+        .i_k_m_axis_valid  (kd_m_axis_valid),
+        .i_k_m_axis_data   (kd_m_axis_data),
+        .i_k_m_axis_keep   (kd_m_axis_keep),
+        .i_k_m_axis_last   (kd_m_axis_last),
+        .o_s_s_axis_ready  (k_s_axis_ready),
+        .o_s_m_axis_valid  (k_m_axis_valid),
+        .o_s_m_axis_data   (k_m_axis_data),
+        .o_s_m_axis_keep   (k_m_axis_keep),
+        .o_s_m_axis_last   (k_m_axis_last)
+    );
+`else
+    // Direct zero-latency pass-through for non-DPR high-throughput builds;
+    // still surface synchronized decouple status bit for CSR inspection.
+    (* ASYNC_REG = "TRUE" *) reg dec_fb_s1 = 1'b0, dec_fb_s2 = 1'b0;
+    always @(posedge controller_clk) begin
+        if (!sys_rst_n) begin
+            dec_fb_s1 <= 1'b0;
+            dec_fb_s2 <= 1'b0;
+        end else begin
+            dec_fb_s1 <= sock_pr_decouple;
+            dec_fb_s2 <= dec_fb_s1;
+        end
+    end
+    assign pr_decoupled_sys = dec_fb_s2;
+
+    wire         kd_rst_n        = comp_rst_n;
+    wire         kd_csr_req      = k_csr_req;
+    wire         kd_csr_we       = k_csr_we;
+    wire [10:0]  kd_csr_addr     = k_csr_addr;
+    wire [31:0]  kd_csr_wdata    = k_csr_wdata;
+    wire         kd_csr_ack;
+    wire [31:0]  kd_csr_rdata;
+    assign       k_csr_ack       = kd_csr_ack;
+    assign       k_csr_rdata     = kd_csr_rdata;
+    wire         kd_m0_req_valid, kd_m0_req_we, kd_m0_rd_ready;
+    wire [24:0]  kd_m0_req_addr;
+    wire [511:0] kd_m0_req_wdata;
+    assign       m0_req_valid    = kd_m0_req_valid;
+    assign       m0_req_we       = kd_m0_req_we;
+    assign       m0_req_addr     = kd_m0_req_addr;
+    assign       m0_req_wdata    = kd_m0_req_wdata;
+    assign       m0_rd_ready     = kd_m0_rd_ready;
+    wire         kd_m0_req_ready = m0_req_ready;
+    wire         kd_m0_wr_done   = m0_wr_done;
+    wire         kd_m0_rd_valid  = m0_rd_valid;
+    wire [511:0] kd_m0_rd_data   = m0_rd_data;
+    wire         kd_m1_req_valid, kd_m1_req_we, kd_m1_rd_ready;
+    wire [24:0]  kd_m1_req_addr;
+    wire [511:0] kd_m1_req_wdata;
+    assign       m1_req_valid    = kd_m1_req_valid;
+    assign       m1_req_we       = kd_m1_req_we;
+    assign       m1_req_addr     = kd_m1_req_addr;
+    assign       m1_req_wdata    = kd_m1_req_wdata;
+    assign       m1_rd_ready     = kd_m1_rd_ready;
+    wire         kd_m1_req_ready = m1_req_ready;
+    wire         kd_m1_wr_done   = m1_wr_done;
+    wire         kd_m1_rd_valid  = m1_rd_valid;
+    wire [511:0] kd_m1_rd_data   = m1_rd_data;
+    wire         kd_s_axis_valid = k_s_axis_valid;
+    wire [255:0] kd_s_axis_data  = k_s_axis_data;
+    wire [31:0]  kd_s_axis_keep  = k_s_axis_keep;
+    wire         kd_s_axis_last  = k_s_axis_last;
+    wire         kd_s_axis_ready;
+    assign       k_s_axis_ready  = kd_s_axis_ready;
+    wire         kd_m_axis_valid, kd_m_axis_last;
+    wire [255:0] kd_m_axis_data;
+    wire [31:0]  kd_m_axis_keep;
+    assign       k_m_axis_valid  = kd_m_axis_valid;
+    assign       k_m_axis_data   = kd_m_axis_data;
+    assign       k_m_axis_keep   = kd_m_axis_keep;
+    assign       k_m_axis_last   = kd_m_axis_last;
+    wire         kd_m_axis_ready = k_m_axis_ready;
+`endif
+
     (* keep_hierarchy = "yes" *)
     compute_kernel_top u_compute_zone (
         .clk            (comp_clk),
-        .rst_n          (comp_rst_n),
-        .i_csr_req      (k_csr_req),
-        .i_csr_we       (k_csr_we),
-        .i_csr_addr     (k_csr_addr),
-        .i_csr_wdata    (k_csr_wdata),
-        .o_csr_ack      (k_csr_ack),
-        .o_csr_rdata    (k_csr_rdata),
-        .o_m0_req_valid (m0_req_valid),
-        .o_m0_req_we    (m0_req_we),
-        .o_m0_req_addr  (m0_req_addr),
-        .o_m0_req_wdata (m0_req_wdata),
-        .i_m0_req_ready (m0_req_ready),
-        .i_m0_wr_done   (m0_wr_done),
-        .i_m0_rd_valid  (m0_rd_valid),
-        .i_m0_rd_data   (m0_rd_data),
-        .o_m0_rd_ready  (m0_rd_ready),
-        .o_m1_req_valid (m1_req_valid),
-        .o_m1_req_we    (m1_req_we),
-        .o_m1_req_addr  (m1_req_addr),
-        .o_m1_req_wdata (m1_req_wdata),
-        .i_m1_req_ready (m1_req_ready),
-        .i_m1_wr_done   (m1_wr_done),
-        .i_m1_rd_valid  (m1_rd_valid),
-        .i_m1_rd_data   (m1_rd_data),
-        .o_m1_rd_ready  (m1_rd_ready),
+        .rst_n          (kd_rst_n),
+        .i_csr_req      (kd_csr_req),
+        .i_csr_we       (kd_csr_we),
+        .i_csr_addr     (kd_csr_addr),
+        .i_csr_wdata    (kd_csr_wdata),
+        .o_csr_ack      (kd_csr_ack),
+        .o_csr_rdata    (kd_csr_rdata),
+        .o_m0_req_valid (kd_m0_req_valid),
+        .o_m0_req_we    (kd_m0_req_we),
+        .o_m0_req_addr  (kd_m0_req_addr),
+        .o_m0_req_wdata (kd_m0_req_wdata),
+        .i_m0_req_ready (kd_m0_req_ready),
+        .i_m0_wr_done   (kd_m0_wr_done),
+        .i_m0_rd_valid  (kd_m0_rd_valid),
+        .i_m0_rd_data   (kd_m0_rd_data),
+        .o_m0_rd_ready  (kd_m0_rd_ready),
+        .o_m1_req_valid (kd_m1_req_valid),
+        .o_m1_req_we    (kd_m1_req_we),
+        .o_m1_req_addr  (kd_m1_req_addr),
+        .o_m1_req_wdata (kd_m1_req_wdata),
+        .i_m1_req_ready (kd_m1_req_ready),
+        .i_m1_wr_done   (kd_m1_wr_done),
+        .i_m1_rd_valid  (kd_m1_rd_valid),
+        .i_m1_rd_data   (kd_m1_rd_data),
+        .o_m1_rd_ready  (kd_m1_rd_ready),
         // Plane 3 AXIS-256 Stream Bypass (via u_sock_axis_cdc)
-        .i_s_axis_valid (k_s_axis_valid),
-        .i_s_axis_data  (k_s_axis_data),
-        .i_s_axis_keep  (k_s_axis_keep),
-        .i_s_axis_last  (k_s_axis_last),
-        .o_s_axis_ready (k_s_axis_ready),
-        .o_m_axis_valid (k_m_axis_valid),
-        .o_m_axis_data  (k_m_axis_data),
-        .o_m_axis_keep  (k_m_axis_keep),
-        .o_m_axis_last  (k_m_axis_last),
-        .i_m_axis_ready (k_m_axis_ready)
+        .i_s_axis_valid (kd_s_axis_valid),
+        .i_s_axis_data  (kd_s_axis_data),
+        .i_s_axis_keep  (kd_s_axis_keep),
+        .i_s_axis_last  (kd_s_axis_last),
+        .o_s_axis_ready (kd_s_axis_ready),
+        .o_m_axis_valid (kd_m_axis_valid),
+        .o_m_axis_data  (kd_m_axis_data),
+        .o_m_axis_keep  (kd_m_axis_keep),
+        .o_m_axis_last  (kd_m_axis_last),
+        .i_m_axis_ready (kd_m_axis_ready)
     );
 
     // -------------------------------------------------------------------------
@@ -452,6 +638,28 @@ module ypcb_pcie_x8_dual_ddr3_socket_top #(
     wire [15:0] cfg_lstatus;
     wire [15:0] cfg_lcommand;
     wire        cfg_to_turnoff;
+    wire [31:0] cfg_mgmt_di;
+    wire [3:0]  cfg_mgmt_byte_en;
+    wire [9:0]  cfg_mgmt_dwaddr;
+    wire        cfg_mgmt_wr_en, cfg_mgmt_rd_en, cfg_mgmt_rd_wr_done;
+    wire [31:0] cfg_mgmt_do_unused;
+    wire [15:0] dcmd_rst_val;
+    wire        dcmd_rst_tog;
+    wire        dcmd_rst_busy_u, dcmd_rst_done_tog_u, dcmd_rst_to_tog_u;
+    (* ASYNC_REG = "TRUE" *) reg dcmd_rst_busy_s1 = 1'b0, dcmd_rst_busy_s2 = 1'b0;
+    (* ASYNC_REG = "TRUE" *) reg dcmd_rst_done_s1 = 1'b0, dcmd_rst_done_s2 = 1'b0;
+    (* ASYNC_REG = "TRUE" *) reg dcmd_rst_to_s1   = 1'b0, dcmd_rst_to_s2   = 1'b0;
+    always @(posedge controller_clk) begin
+        if (!sys_rst_n) begin
+            dcmd_rst_busy_s1 <= 1'b0; dcmd_rst_busy_s2 <= 1'b0;
+            dcmd_rst_done_s1 <= 1'b0; dcmd_rst_done_s2 <= 1'b0;
+            dcmd_rst_to_s1   <= 1'b0; dcmd_rst_to_s2   <= 1'b0;
+        end else begin
+            dcmd_rst_busy_s1 <= dcmd_rst_busy_u;     dcmd_rst_busy_s2 <= dcmd_rst_busy_s1;
+            dcmd_rst_done_s1 <= dcmd_rst_done_tog_u; dcmd_rst_done_s2 <= dcmd_rst_done_s1;
+            dcmd_rst_to_s1   <= dcmd_rst_to_tog_u;   dcmd_rst_to_s2   <= dcmd_rst_to_s1;
+        end
+    end
 
     pcie_7x_x8 #(
         .ALLOW_X8_GEN2                  ("TRUE"),
@@ -471,7 +679,7 @@ module ypcb_pcie_x8_dual_ddr3_socket_top #(
         .PCIE_TXBUF_EN                  ("TRUE"),
         .PCIE_CHAN_BOND                 (1),
         .CFG_VEND_ID                    (16'h10EE),
-        .CFG_DEV_ID                     (16'h7028), // Default Xilinx Gen2 x8 endpoint ID (configurable)
+        .CFG_DEV_ID                     (16'h7028), // Default PCI Device ID
         .BAR0                           (32'hFFFFF000),
         // Upstream-validated BRAM depth & credit tuple
         .DEV_CAP_MAX_PAYLOAD_SUPPORTED  (1),
@@ -547,6 +755,13 @@ module ypcb_pcie_x8_dual_ddr3_socket_top #(
         .cfg_interrupt_msixfm           (),
         .cfg_interrupt_stat             (1'b0),
         .cfg_pciecap_interrupt_msgnum   (5'd0),
+        .cfg_mgmt_di                    (cfg_mgmt_di),
+        .cfg_mgmt_byte_en               (cfg_mgmt_byte_en),
+        .cfg_mgmt_dwaddr                (cfg_mgmt_dwaddr),
+        .cfg_mgmt_wr_en                 (cfg_mgmt_wr_en),
+        .cfg_mgmt_rd_en                 (cfg_mgmt_rd_en),
+        .cfg_mgmt_do                    (cfg_mgmt_do_unused),
+        .cfg_mgmt_rd_wr_done            (cfg_mgmt_rd_wr_done),
         .sys_clk                        (sys_clk_gt),
         .sys_rst_n                      (pcie_rst_n_eff),
         .gt_reset_fsm                   (gt_reset_fsm),
@@ -581,6 +796,22 @@ module ypcb_pcie_x8_dual_ddr3_socket_top #(
     wire dma_clk_125m;
 
     reg u250_rst_q = 1'b1;
+    pcie_cfg_dcmd_restore u_pcie_dcmd_restore (
+        .user_clk              (user_clk_out),
+        .user_rst_n            (!u250_rst_q),
+        .i_req_tog             (dcmd_rst_tog),
+        .i_req_dcmd            (dcmd_rst_val),
+        .i_cfg_mgmt_rd_wr_done (cfg_mgmt_rd_wr_done),
+        .o_busy                (dcmd_rst_busy_u),
+        .o_done_tog            (dcmd_rst_done_tog_u),
+        .o_timeout_tog         (dcmd_rst_to_tog_u),
+        .o_cfg_mgmt_di         (cfg_mgmt_di),
+        .o_cfg_mgmt_byte_en    (cfg_mgmt_byte_en),
+        .o_cfg_mgmt_dwaddr     (cfg_mgmt_dwaddr),
+        .o_cfg_mgmt_wr_en      (cfg_mgmt_wr_en),
+        .o_cfg_mgmt_rd_en      (cfg_mgmt_rd_en)
+    );
+
     always @(posedge user_clk_out) begin
         u250_rst_q <= user_reset_out;
     end
@@ -672,7 +903,6 @@ module ypcb_pcie_x8_dual_ddr3_socket_top #(
     wire         dma_c2h_axis_tvalid, dma_c2h_axis_tlast, dma_c2h_axis_tready;
     wire [255:0] dma_c2h_axis_tdata;
     wire [31:0]  dma_c2h_axis_tkeep;
-    wire         sock_axis_quiescent_unused;
     wire [1:0]   dma_cmd_ch_sel;
     wire [31:0]  dma_host_addr_lo, dma_host_addr_hi;
     wire [24:0]  dma_ddr_addr;
@@ -1058,10 +1288,62 @@ module ypcb_pcie_x8_dual_ddr3_socket_top #(
     wire icap_clk_20m;
     BUFG u_bufg_icap (.I(icap_div_q[1]), .O(icap_clk_20m));
 
+`ifdef SOCK_ICAP_HALF
+    localparam integer ICAP_ALLOWED_HALF    = `SOCK_ICAP_HALF;
+`else
+    localparam integer ICAP_ALLOWED_HALF    = 1;
+`endif
+`ifdef SOCK_ICAP_ROW
+    localparam integer ICAP_ALLOWED_ROW     = `SOCK_ICAP_ROW;
+`else
+    localparam integer ICAP_ALLOWED_ROW     = 0;
+`endif
+`ifdef SOCK_ICAP_COL_MIN
+    localparam integer ICAP_ALLOWED_COL_MIN = `SOCK_ICAP_COL_MIN;
+`else
+    localparam integer ICAP_ALLOWED_COL_MIN = 38;
+`endif
+`ifdef SOCK_ICAP_COL_MAX
+    localparam integer ICAP_ALLOWED_COL_MAX = `SOCK_ICAP_COL_MAX;
+`else
+    localparam integer ICAP_ALLOWED_COL_MAX = 45;
+`endif
+`ifdef SOCK_ICAP_ALLOW_BT1
+    localparam integer ICAP_ALLOW_BT1       = `SOCK_ICAP_ALLOW_BT1;
+`else
+    localparam integer ICAP_ALLOW_BT1       = 0;
+`endif
+`ifdef SOCK_ICAP_BT1_COL_MIN
+    localparam integer ICAP_BT1_COL_MIN     = `SOCK_ICAP_BT1_COL_MIN;
+`else
+    localparam integer ICAP_BT1_COL_MIN     = 0;
+`endif
+`ifdef SOCK_ICAP_BT1_COL_MAX
+    localparam integer ICAP_BT1_COL_MAX     = `SOCK_ICAP_BT1_COL_MAX;
+`else
+    localparam integer ICAP_BT1_COL_MAX     = 0;
+`endif
+    wire [31:0] icap_dpr_win_word = {
+        ICAP_ALLOW_BT1[0],
+        5'd0,
+        ICAP_ALLOWED_HALF[0],
+        ICAP_ALLOWED_ROW[4:0],
+        ICAP_ALLOWED_COL_MIN[9:0],
+        ICAP_ALLOWED_COL_MAX[9:0]
+    };
+
     wire [31:0] icap_bootaddr;
     wire        icap_armed, icap_trig_tog;
     wire        icap_busy_20m, icap_done_20m, icap_dbg_en_unused;
     wire [31:0] icap_dbg_word_unused;
+    wire        icap_fw_en, icap_tx_clr, icap_tx_wr_en, icap_tx_full;
+    wire [31:0] icap_tx_wr_data;
+    wire [8:0]  icap_tx_count;
+    wire        icap_rx_clr, icap_rx_rd_en, icap_rx_empty;
+    wire [31:0] icap_rx_rd_data, icap_last_rd_word;
+    wire [6:0]  icap_rx_count;
+    wire        icap_rd_start, icap_dpr_busy, icap_fw_blocked_sticky;
+    wire [7:0]  icap_rd_count;
 
     (* ASYNC_REG = "TRUE" *) reg icap_rst_s1 = 1'b0, icap_rst_s2 = 1'b0;
     (* ASYNC_REG = "TRUE" *) reg icap_trig_s1 = 1'b0, icap_trig_s2 = 1'b0;
@@ -1094,16 +1376,46 @@ module ypcb_pcie_x8_dual_ddr3_socket_top #(
         end
     end
 
-    icap_multiboot #(.USE_ICAPE2(1)) u_icap (
-        .clk           (icap_clk_20m),
-        .rst_n         (icap_rst_s2),
-        .start         (icap_start_20m),
-        .armed         (icap_arm_s2),
-        .bootaddr      (icap_bootaddr),
-        .busy          (icap_busy_20m),
-        .done          (icap_done_20m),
-        .dbg_last_word (icap_dbg_word_unused),
-        .dbg_icap_en   (icap_dbg_en_unused)
+    icap_dpr_ctrl #(
+        .USE_ICAPE2          (1),
+        .ALLOWED_HALF        (ICAP_ALLOWED_HALF),
+        .ALLOWED_ROW         (ICAP_ALLOWED_ROW),
+        .ALLOWED_ROW_MIN     (ICAP_ALLOWED_ROW),
+        .ALLOWED_ROW_MAX     (ICAP_ALLOWED_ROW),
+        .ALLOWED_COL_MIN     (ICAP_ALLOWED_COL_MIN),
+        .ALLOWED_COL_MAX     (ICAP_ALLOWED_COL_MAX),
+        .ALLOWED_BT0_ONLY    ((ICAP_ALLOW_BT1 == 0) ? 1 : 0),
+        .ALLOW_BT1           (ICAP_ALLOW_BT1),
+        .ALLOWED_BT1_COL_MIN (ICAP_BT1_COL_MIN),
+        .ALLOWED_BT1_COL_MAX (ICAP_BT1_COL_MAX)
+    ) u_icap (
+        .sys_clk             (controller_clk),
+        .sys_rst_n           (sys_rst_n),
+        .icap_clk            (icap_clk_20m),
+        .icap_rst_n          (icap_rst_s2),
+        .start               (icap_start_20m),
+        .armed               (icap_arm_s2),
+        .bootaddr            (icap_bootaddr),
+        .busy                (icap_busy_20m),
+        .done                (icap_done_20m),
+        .dbg_last_word       (icap_dbg_word_unused),
+        .dbg_icap_en         (icap_dbg_en_unused),
+        .i_fw_en             (icap_fw_en),
+        .i_tx_fifo_clr       (icap_tx_clr),
+        .i_tx_wr_en          (icap_tx_wr_en),
+        .i_tx_wr_data        (icap_tx_wr_data),
+        .o_tx_full           (icap_tx_full),
+        .o_tx_count          (icap_tx_count),
+        .i_rx_fifo_clr       (icap_rx_clr),
+        .i_rx_rd_en          (icap_rx_rd_en),
+        .o_rx_rd_data        (icap_rx_rd_data),
+        .o_rx_empty          (icap_rx_empty),
+        .o_rx_count          (icap_rx_count),
+        .i_rd_start          (icap_rd_start),
+        .i_rd_count          (icap_rd_count),
+        .o_dpr_busy          (icap_dpr_busy),
+        .o_fw_blocked_sticky (icap_fw_blocked_sticky),
+        .o_last_rd_word      (icap_last_rd_word)
     );
 
     (* ASYNC_REG = "TRUE" *) reg icap_busy_s1 = 1'b0, icap_busy_s2 = 1'b0;
@@ -1788,6 +2100,23 @@ module ypcb_pcie_x8_dual_ddr3_socket_top #(
         .o_icap_trig_tog        (icap_trig_tog),
         .i_icap_busy_sync       (icap_busy_s2),
         .i_icap_done_tog_sync   (icap_done_tog_s2),
+        .o_icap_fw_en           (icap_fw_en),
+        .o_icap_tx_clr          (icap_tx_clr),
+        .o_icap_tx_wr_en        (icap_tx_wr_en),
+        .o_icap_tx_wr_data      (icap_tx_wr_data),
+        .i_icap_tx_full         (icap_tx_full),
+        .i_icap_tx_count        (icap_tx_count),
+        .o_icap_rx_clr          (icap_rx_clr),
+        .o_icap_rx_rd_en        (icap_rx_rd_en),
+        .i_icap_rx_rd_data      (icap_rx_rd_data),
+        .i_icap_rx_empty        (icap_rx_empty),
+        .i_icap_rx_count        (icap_rx_count),
+        .o_icap_rd_start        (icap_rd_start),
+        .o_icap_rd_count        (icap_rd_count),
+        .i_icap_dpr_busy        (icap_dpr_busy),
+        .i_icap_fw_blocked_sticky(icap_fw_blocked_sticky),
+        .i_icap_last_rd_word    (icap_last_rd_word),
+        .i_icap_dpr_win_word    (icap_dpr_win_word),
         .o_dma_cmd_start        (leg_dma_start),
         .o_dma_cmd_dir          (leg_dma_dir),
         .o_dma_cmd_loopback     (leg_dma_loopback),
@@ -1829,7 +2158,13 @@ module ypcb_pcie_x8_dual_ddr3_socket_top #(
         .o_sock_clr_sticky      (sock_clr_sticky),
         .o_sock_c0_drain        (sock_c0_drain),
         .o_sock_c1_drain        (sock_c1_drain),
-        .i_sock_status_word     (sock_status_word)
+        .o_sock_pr_decouple     (sock_pr_decouple),
+        .i_sock_status_word     (sock_status_word),
+        .o_dcmd_rst_val         (dcmd_rst_val),
+        .o_dcmd_rst_tog         (dcmd_rst_tog),
+        .i_dcmd_rst_busy_sync   (dcmd_rst_busy_s2),
+        .i_dcmd_rst_done_tog_sync(dcmd_rst_done_s2),
+        .i_dcmd_rst_to_tog_sync (dcmd_rst_to_s2)
     );
 
     // Status LEDs (active-low): [0]=Dual 18-chip DDR3-625 ready, [1]=PCIe x8 MMCM+QPLL lock, [2]=Zero uncorrectable errors

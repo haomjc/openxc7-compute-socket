@@ -156,12 +156,29 @@ module joint_soc_csr #(
     input  wire         i_bpi_done,
     input  wire         i_bpi_err,
 
-    // ICAPE2 MultiBoot controller (0x320..0x328, synchronized to 33.333 MHz ICAP clock)
+    // ICAPE2 MultiBoot + DPR streaming/readback controller (0x320..0x33C, 19.531 MHz ICAP clock)
     output reg  [31:0]  o_icap_bootaddr,
     output reg          o_icap_armed,
     output reg          o_icap_trig_tog,
     input  wire         i_icap_busy_sync,
     input  wire         i_icap_done_tog_sync,
+    output reg          o_icap_fw_en,
+    output reg          o_icap_tx_clr,
+    output reg          o_icap_tx_wr_en,
+    output reg  [31:0]  o_icap_tx_wr_data,
+    input  wire         i_icap_tx_full,
+    input  wire [8:0]   i_icap_tx_count,
+    output reg          o_icap_rx_clr,
+    output reg          o_icap_rx_rd_en,
+    input  wire [31:0]  i_icap_rx_rd_data,
+    input  wire         i_icap_rx_empty,
+    input  wire [6:0]   i_icap_rx_count,
+    output reg          o_icap_rd_start,
+    output reg  [7:0]   o_icap_rd_count,
+    input  wire         i_icap_dpr_busy,
+    input  wire         i_icap_fw_blocked_sticky,
+    input  wire [31:0]  i_icap_last_rd_word,
+    input  wire [31:0]  i_icap_dpr_win_word,
 
     // 128-bit PCIe Bus-Master DMA CSRs (0x340..0x360) + Isolated Compute Zone ID (0x364)
     output reg          o_dma_cmd_start,
@@ -211,7 +228,15 @@ module joint_soc_csr #(
     output reg          o_sock_clr_sticky,
     output reg          o_sock_c0_drain,
     output reg          o_sock_c1_drain,
-    input  wire [31:0]  i_sock_status_word
+    output reg          o_sock_pr_decouple,
+    input  wire [31:0]  i_sock_status_word,
+
+    // PCIe Endpoint Device Control restore portal (0x388 REG_PCIE_DCMD_RESTORE)
+    output reg  [15:0]  o_dcmd_rst_val,
+    output reg          o_dcmd_rst_tog,
+    input  wire         i_dcmd_rst_busy_sync,
+    input  wire         i_dcmd_rst_done_tog_sync,
+    input  wire         i_dcmd_rst_to_tog_sync
 );
     localparam [31:0] MAGIC_P8D3 = 32'h5038_4433; // "P8D3"
     wire c1_ready_eff = (ENABLE_CH1 != 0) ? (i_c1_quiescent && i_c1_bist_ever) : 1'b1;
@@ -248,6 +273,11 @@ module joint_soc_csr #(
     reg bpi_err_sticky_q;
     reg icap_done_tog_prev_q;
     reg icap_done_sticky_q;
+    reg dcmd_rst_done_prev_q;
+    reg dcmd_rst_to_prev_q;
+    reg dcmd_rst_pending_q;
+    reg dcmd_rst_done_sticky_q;
+    reg dcmd_rst_to_sticky_q;
 
     // 8-state pipelined CSR arbiter (+ CSR_SOCK_WAIT for external Compute Socket 0x800..0xFFF)
     localparam [3:0] CSR_IDLE      = 4'd0;
@@ -414,6 +444,13 @@ module joint_soc_csr #(
             6'h08: rmux_b3 = o_icap_bootaddr;                              // 0x320
             6'h09: rmux_b3 = {31'd0, o_icap_armed};                        // 0x324
             6'h0A: rmux_b3 = {30'd0, icap_done_sticky_q, i_icap_busy_sync}; // 0x328
+            6'h0B: rmux_b3 = i_icap_rx_rd_data;                            // 0x32C REG_ICAP_DATA (RO pops RX FIFO)
+            6'h0C: rmux_b3 = {15'd0, o_icap_fw_en, o_icap_rd_count, 8'd0}; // 0x330 REG_ICAP_DPR_CTRL
+            6'h0D: rmux_b3 = {8'd0, i_icap_rx_count, i_icap_tx_count, 2'd0,
+                              i_icap_busy_sync, 1'b1, i_icap_fw_blocked_sticky,
+                              i_icap_dpr_busy, i_icap_rx_empty, i_icap_tx_full}; // 0x334 REG_ICAP_DPR_STATUS
+            6'h0E: rmux_b3 = i_icap_dpr_win_word;                          // 0x338 REG_ICAP_DPR_WIN
+            6'h0F: rmux_b3 = i_icap_last_rd_word;                          // 0x33C REG_ICAP_DPR_LAST_RD
             6'h10: rmux_b3 = {24'd0, o_dma_cmd_stream_bypass, o_dma_cmd_wire_only, o_dma_cmd_split_cpld, o_dma_cmd_ch_sel, o_dma_cmd_loopback, o_dma_cmd_dir, 1'b0}; // 0x340
             6'h11: rmux_b3 = {16'd0, i_dma_inflight_tags, 3'd0, i_dma_bme_live, i_dma_err_cpl, i_dma_err_bme_off, i_dma_done_sticky, i_dma_busy}; // 0x344
             6'h12: rmux_b3 = o_dma_host_addr_lo;                           // 0x348
@@ -430,8 +467,10 @@ module joint_soc_csr #(
             6'h1D: rmux_b3 = i_dmaq_completed;                             // 0x374 REG_DMAQ_COMPLETED
             6'h1E: rmux_b3 = i_dmaq_total_cycles;                          // 0x378 REG_DMAQ_TOTAL_CYCLES
             6'h1F: rmux_b3 = i_dmaq_irq_word;                              // 0x37C REG_DMAQ_IRQ_CTRL
-            6'h20: rmux_b3 = {28'd0, o_sock_c1_drain, o_sock_c0_drain, o_sock_clr_sticky, o_sock_soft_rst}; // 0x380
+            6'h20: rmux_b3 = {27'd0, o_sock_pr_decouple, o_sock_c1_drain, o_sock_c0_drain, o_sock_clr_sticky, o_sock_soft_rst}; // 0x380
             6'h21: rmux_b3 = i_sock_status_word;                           // 0x384
+            6'h22: rmux_b3 = {16'h5A3C, 12'd0, dcmd_rst_to_sticky_q,
+                              dcmd_rst_done_sticky_q, (dcmd_rst_pending_q || i_dcmd_rst_busy_sync), 1'b1}; // 0x388 REG_PCIE_DCMD_RESTORE
             default: rmux_b3 = 32'hDEAD_BEEF;
         endcase
     end
@@ -510,6 +549,21 @@ module joint_soc_csr #(
             o_icap_trig_tog        <= 1'b0;
             icap_done_tog_prev_q   <= 1'b0;
             icap_done_sticky_q     <= 1'b0;
+            o_icap_fw_en           <= 1'b1;
+            o_icap_tx_clr          <= 1'b0;
+            o_icap_tx_wr_en        <= 1'b0;
+            o_icap_tx_wr_data      <= 32'd0;
+            o_icap_rx_clr          <= 1'b0;
+            o_icap_rx_rd_en        <= 1'b0;
+            o_icap_rd_start        <= 1'b0;
+            o_icap_rd_count        <= 8'd1;
+            o_dcmd_rst_val         <= 16'd0;
+            o_dcmd_rst_tog         <= 1'b0;
+            dcmd_rst_done_prev_q   <= 1'b0;
+            dcmd_rst_to_prev_q     <= 1'b0;
+            dcmd_rst_pending_q     <= 1'b0;
+            dcmd_rst_done_sticky_q <= 1'b0;
+            dcmd_rst_to_sticky_q   <= 1'b0;
             o_dma_cmd_start        <= 1'b0;
             o_dma_cmd_dir          <= 1'b0;
             o_dma_cmd_loopback     <= 1'b0;
@@ -535,6 +589,7 @@ module joint_soc_csr #(
             o_sock_clr_sticky      <= 1'b0;
             o_sock_c0_drain        <= 1'b0;
             o_sock_c1_drain        <= 1'b0;
+            o_sock_pr_decouple     <= 1'b0;
         end else begin
             // 1-cycle registered DDR3 status telemetry (breaks wide err_cnt/ded_cnt zero-compare cone)
             ddr3_status_q  <= ddr3_status_word;
@@ -554,6 +609,11 @@ module joint_soc_csr #(
             o_dmaq_irq_we     <= 1'b0;
             o_sock_csr_req    <= 1'b0;
             o_sock_clr_sticky <= 1'b0;
+            o_icap_tx_clr     <= 1'b0;
+            o_icap_tx_wr_en   <= 1'b0;
+            o_icap_rx_clr     <= 1'b0;
+            o_icap_rx_rd_en   <= 1'b0;
+            o_icap_rd_start   <= 1'b0;
 
             // Latch BPI Flash completion/error and ICAPE2 completion toggle
             if (i_bpi_done) begin
@@ -563,6 +623,15 @@ module joint_soc_csr #(
             if (i_icap_done_tog_sync != icap_done_tog_prev_q) begin
                 icap_done_tog_prev_q <= i_icap_done_tog_sync;
                 icap_done_sticky_q   <= 1'b1;
+            end
+            if (i_dcmd_rst_done_tog_sync != dcmd_rst_done_prev_q) begin
+                dcmd_rst_done_prev_q   <= i_dcmd_rst_done_tog_sync;
+                dcmd_rst_pending_q     <= 1'b0;
+                dcmd_rst_done_sticky_q <= 1'b1;
+            end
+            if (i_dcmd_rst_to_tog_sync != dcmd_rst_to_prev_q) begin
+                dcmd_rst_to_prev_q   <= i_dcmd_rst_to_tog_sync;
+                dcmd_rst_to_sticky_q <= 1'b1;
             end
 
             // Sync 250 MHz TLP self-test completion
@@ -699,6 +768,17 @@ module joint_soc_csr #(
                                     icap_done_sticky_q <= 1'b0;
                                 end
                             end
+                            6'h0B: begin                                       // 0x32C REG_ICAP_DATA (WO push TX FIFO)
+                                o_icap_tx_wr_data <= txn_wd_b3_q;
+                                o_icap_tx_wr_en   <= 1'b1;
+                            end
+                            6'h0C: begin                                       // 0x330 REG_ICAP_DPR_CTRL
+                                o_icap_tx_clr   <= txn_wd_b3_q[0];
+                                o_icap_rx_clr   <= txn_wd_b3_q[1];
+                                o_icap_rd_start <= txn_wd_b3_q[2];
+                                o_icap_rd_count <= txn_wd_b3_q[15:8];
+                                o_icap_fw_en    <= txn_wd_b3_q[16];
+                            end
                             6'h10: begin                                       // 0x340 REG_DMA_CTRL
                                 o_dma_cmd_dir        <= txn_wd_b3_q[1];
                                 o_dma_cmd_loopback   <= txn_wd_b3_q[2];
@@ -727,10 +807,20 @@ module joint_soc_csr #(
                                 o_dmaq_irq_wdata  <= txn_wd_b3_q;
                             end
                             6'h20: begin                                       // 0x380 REG_SOCK_CTRL
-                                o_sock_soft_rst   <= txn_wd_b3_q[0];
-                                o_sock_clr_sticky <= txn_wd_b3_q[1];
-                                o_sock_c0_drain   <= txn_wd_b3_q[2];
-                                o_sock_c1_drain   <= txn_wd_b3_q[3];
+                                o_sock_soft_rst    <= txn_wd_b3_q[0];
+                                o_sock_clr_sticky  <= txn_wd_b3_q[1];
+                                o_sock_c0_drain    <= txn_wd_b3_q[2];
+                                o_sock_c1_drain    <= txn_wd_b3_q[3];
+                                o_sock_pr_decouple <= txn_wd_b3_q[4];
+                            end
+                            6'h22: begin                                       // 0x388 REG_PCIE_DCMD_RESTORE
+                                if ((txn_wd_b3_q[31:16] == 16'h5A3C) && !dcmd_rst_pending_q && !i_dcmd_rst_busy_sync) begin
+                                    o_dcmd_rst_val         <= {1'b0, txn_wd_b3_q[14:0]};
+                                    o_dcmd_rst_tog         <= ~o_dcmd_rst_tog;
+                                    dcmd_rst_pending_q     <= 1'b1;
+                                    dcmd_rst_done_sticky_q <= 1'b0;
+                                    dcmd_rst_to_sticky_q   <= 1'b0;
+                                end
                             end
                             default: ;
                         endcase
@@ -755,6 +845,8 @@ module joint_soc_csr #(
                     rdata_q2_q  <= rmux_b0_q2;
                     rdata_q3_q  <= rmux_b0_q3;
                     rdata_b3_q  <= rmux_b3;
+                    if (!txn_we_q && (txn_ad_b3_q[11:8] == 4'h3) && (txn_ad_b3_q[7:2] == 6'h0B) && !i_icap_rx_empty)
+                        o_icap_rx_rd_en <= 1'b1;
                     csr_state_q <= CSR_WAIT5;
                 end
 

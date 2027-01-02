@@ -25,7 +25,7 @@ fetch_repo() {
 }
 
 # regymm/pcie_7x PR #6 (Kintex-7 Gen2 x8 128-bit)
-fetch_repo pcie_7x "https://github.com/haomjc/pcie_7x.git" "9d27a73bfb0c5926742b2c9069b7edf821a5791e"
+fetch_repo pcie_7x "https://github.com/haomjc/pcie_7x.git" "ca535c92104cb4308982c483d4d3021d2fca1e95"
 
 # AngeloJacobo/UberDDR3 PR #49 (YPCB-00338-1P1 full-width; see also PR #47/#48)
 fetch_repo uberddr3 "https://github.com/haomjc/UberDDR3.git" "734c82e4720188f761d956d5e97142a70db503b9"

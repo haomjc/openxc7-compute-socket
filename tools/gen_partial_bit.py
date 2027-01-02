@@ -88,7 +88,7 @@ FORBIDDEN_WRITE_REGS = {
 }
 
 DEFAULT_HCLK_LEAF_RE = re.compile(
-    r"^HCLK_[A-Z0-9_]+\.HCLK_LEAF_CLK_B_(?:TOP|BOT)\d+\.HCLK_CK_BUFHCLK(\d+)$"
+    r"^HCLK_[A-Z0-9_]+\.(?:HCLK_LEAF_CLK_B_(?:TOP|BOT)\d+|ENABLE_BUFFER)\.HCLK_CK_BUFHCLK(\d+)$"
 )
 _BITREV8 = bytes(int(f"{b:08b}"[::-1], 2) for b in range(256))
 
@@ -360,6 +360,7 @@ def merge_fasm_text(
     *,
     allowed_hclk_re: re.Pattern[str] = DEFAULT_HCLK_LEAF_RE,
     comp_clk_tracks: set[int] | None = None,
+    window_only: bool = False,
 ) -> tuple[list[str], dict[str, int]]:
     """Merge harness.fasm and window.fasm with strict ownership and static-HCLK protection."""
     harness_hclk_by_tile: dict[str, set[str]] = {}
@@ -420,9 +421,14 @@ def merge_fasm_text(
                 seen_out.add(s)
                 added_win_non_hclk.append(s)
 
-    merged = kept_static + kept_static_hclk + added_win_non_hclk + added_win_hclk
+    merged = (
+        kept_static_hclk + added_win_non_hclk + added_win_hclk
+        if window_only
+        else kept_static + kept_static_hclk + added_win_non_hclk + added_win_hclk
+    )
     stats = {
-        "static_kept": len(kept_static),
+        "window_only": int(window_only),
+        "static_kept": 0 if window_only else len(kept_static),
         "static_hclk_preserved": len(kept_static_hclk),
         "window_non_hclk_dropped_from_harness": dropped_win_non_hclk,
         "window_non_hclk_added": len(added_win_non_hclk),
@@ -566,39 +572,16 @@ def audit_partial_words(
     }
 
 
-def build_partial_stream(
-    harness_frames: dict[int, list[int]],
-    merged_frames: dict[int, list[int]],
+def _emit_partial_stream_from_allowed(
+    source_frames: dict[int, list[int]],
     columns: list[dict[str, int]],
+    allowed_cols: set[tuple[int, int, int, int]],
     *,
     idcode: int = DEFAULT_IDCODE,
 ) -> tuple[list[int], dict[str, Any]]:
-    """Build UG470 partial ICAP word stream with strict out-of-window zero-diff enforcement."""
+    """Emit UG470 partial ICAP words from frames covering allowed PR window columns."""
     zero_frame = [0] * WORDS_PER_FRAME
-    allowed_cols: set[tuple[int, int, int, int]] = set()
-    allowed_addrs: set[int] = set()
-
-    for c in columns:
-        bt, half, row, col, n_frames = int(c["bt"]), int(c["half"]), int(c["row"]), int(c["col"]), int(c["frames"])
-        allowed_cols.add((bt, half, row, col))
-        for minor in range(n_frames):
-            allowed_addrs.add(make_far(bt, half, row, col, minor))
-
-    # Enforce 0-bit diff across EVERY frame address outside the whitelisted set.
-    all_addrs = set(harness_frames.keys()) | set(merged_frames.keys())
-    outside_diffs: list[int] = []
-    for addr in sorted(all_addrs):
-        if addr in allowed_addrs:
-            continue
-        w_h = harness_frames.get(addr, zero_frame)
-        w_m = merged_frames.get(addr, zero_frame)
-        if w_h != w_m:
-            outside_diffs.append(addr)
-    if outside_diffs:
-        sample = ", ".join(f"0x{a:08X}{parse_far(a)}" for a in outside_diffs[:8])
-        raise ValueError(
-            f"Out-of-window frame diff detected on {len(outside_diffs)} frame(s): {sample}"
-        )
+    merged_frames = source_frames
 
     words: list[int] = []
     # Preamble: 8x Dummy, Sync, NOOP
@@ -673,6 +656,64 @@ def build_partial_stream(
     return words, audit
 
 
+def _allowed_window_sets(columns: list[dict[str, int]]) -> tuple[set[tuple[int, int, int, int]], set[int]]:
+    allowed_cols: set[tuple[int, int, int, int]] = set()
+    allowed_addrs: set[int] = set()
+    for c in columns:
+        bt, half, row, col, n_frames = int(c["bt"]), int(c["half"]), int(c["row"]), int(c["col"]), int(c["frames"])
+        allowed_cols.add((bt, half, row, col))
+        for minor in range(n_frames):
+            allowed_addrs.add(make_far(bt, half, row, col, minor))
+    return allowed_cols, allowed_addrs
+
+
+def build_partial_stream(
+    harness_frames: dict[int, list[int]],
+    merged_frames: dict[int, list[int]],
+    columns: list[dict[str, int]],
+    *,
+    idcode: int = DEFAULT_IDCODE,
+) -> tuple[list[int], dict[str, Any]]:
+    """Build UG470 partial ICAP word stream with strict out-of-window zero-diff enforcement."""
+    zero_frame = [0] * WORDS_PER_FRAME
+    allowed_cols, allowed_addrs = _allowed_window_sets(columns)
+    all_addrs = set(harness_frames.keys()) | set(merged_frames.keys())
+    outside_diffs: list[int] = []
+    for addr in sorted(all_addrs):
+        if addr in allowed_addrs:
+            continue
+        if harness_frames.get(addr, zero_frame) != merged_frames.get(addr, zero_frame):
+            outside_diffs.append(addr)
+    if outside_diffs:
+        sample = ", ".join(f"0x{a:08X}{parse_far(a)}" for a in outside_diffs[:8])
+        raise ValueError(
+            f"Out-of-window frame diff detected on {len(outside_diffs)} frame(s): {sample}"
+        )
+    return _emit_partial_stream_from_allowed(merged_frames, columns, allowed_cols, idcode=idcode)
+
+
+def build_partial_stream_from_window_frames(
+    window_frames: dict[int, list[int]],
+    columns: list[dict[str, int]],
+    *,
+    idcode: int = DEFAULT_IDCODE,
+) -> tuple[list[int], dict[str, Any]]:
+    """Build UG470 partial ICAP word stream from sparse window-only frames (fast path)."""
+    allowed_cols, allowed_addrs = _allowed_window_sets(columns)
+    outside_nz = [
+        addr for addr in sorted(window_frames.keys())
+        if addr not in allowed_addrs and any(window_frames[addr])
+    ]
+    if outside_nz:
+        sample = ", ".join(f"0x{a:08X}{parse_far(a)}" for a in outside_nz[:8])
+        raise ValueError(
+            f"Non-zero out-of-window frame(s) in window_frames ({len(outside_nz)}): {sample}"
+        )
+    words, audit = _emit_partial_stream_from_allowed(window_frames, columns, allowed_cols, idcode=idcode)
+    audit["mode"] = "window_frames_sparse"
+    return words, audit
+
+
 def build_readback_packet(reg: str) -> list[int]:
     """Build minimal UG470 ICAP readback command packet(s) for IDCODE and/or STAT."""
     reg_map = {"idcode": REG_IDCODE, "stat": REG_STAT}
@@ -717,6 +758,7 @@ def cmd_merge_fasm(args: argparse.Namespace) -> int:
         set(report["tile_names"]),
         allowed_hclk_re=hclk_re,
         comp_clk_tracks=tracks,
+        window_only=bool(args.window_only),
     )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text("\n".join(merged) + "\n", encoding="utf-8", newline="\n")
@@ -731,9 +773,17 @@ def cmd_gen_partial(args: argparse.Namespace) -> int:
     if not report["valid"]:
         raise ValueError(f"Invalid PR window: {'; '.join(report['errors'])}")
     idcode = load_idcode(args.part_yaml, int(str(args.idcode), 0))
-    harness_frames = parse_frames_file(args.harness_frames)
-    merged_frames = parse_frames_file(args.merged_frames)
-    words, audit = build_partial_stream(harness_frames, merged_frames, report["columns"], idcode=idcode)
+    if args.window_frames is not None:
+        if args.harness_frames is not None or args.merged_frames is not None:
+            raise ValueError("--window-frames cannot be combined with --harness-frames/--merged-frames")
+        window_frames = parse_frames_file(args.window_frames)
+        words, audit = build_partial_stream_from_window_frames(window_frames, report["columns"], idcode=idcode)
+    else:
+        if args.harness_frames is None or args.merged_frames is None:
+            raise ValueError("Pass either --window-frames or both --harness-frames and --merged-frames")
+        harness_frames = parse_frames_file(args.harness_frames)
+        merged_frames = parse_frames_file(args.merged_frames)
+        words, audit = build_partial_stream(harness_frames, merged_frames, report["columns"], idcode=idcode)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with open(args.out, "wb") as f:
         f.write(words_to_bytes(words, bitrev=args.bitrev))
@@ -1230,13 +1280,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_mrg.add_argument("--comp-clk-tracks", default=None, help="Comma-separated allowed BUFHCLK track ints")
     p_mrg.add_argument("--allow-bt1", action="store_true")
     p_mrg.add_argument("--allow-dsp", action="store_true")
+    p_mrg.add_argument("--window-only", action="store_true", help="Emit only window tiles (for fasm2frames --sparse)")
     p_mrg.set_defaults(func=cmd_merge_fasm)
 
     p_gen = sub.add_parser("gen-partial", help="Generate UG470 partial ICAP bitstream")
     p_gen.add_argument("--window", required=True)
     p_gen.add_argument("--tilegrid", type=Path, default=DEFAULT_TILEGRID)
-    p_gen.add_argument("--harness-frames", type=Path, required=True)
-    p_gen.add_argument("--merged-frames", type=Path, required=True)
+    p_gen.add_argument("--harness-frames", type=Path, default=None)
+    p_gen.add_argument("--merged-frames", type=Path, default=None)
+    p_gen.add_argument("--window-frames", type=Path, default=None, help="Sparse window-only .frames from fasm2frames --sparse")
     p_gen.add_argument("--part-yaml", type=Path, default=None)
     p_gen.add_argument("--idcode", default=f"0x{DEFAULT_IDCODE:08X}")
     p_gen.add_argument("--bitrev", action="store_true", help="Emit byte-bit-reversed ICAP wire order")
