@@ -90,6 +90,18 @@ Verified live over pure PCIe (zero JTAG) on `XC7K480T-2` using 100% open-source 
 | `ICAPE2` readback & `BT=0`/`BT=1` firewall | `IDCODE=0x23751093`, `STAT=0x06107AFC`; `bt0_col61`, `bt0_col123`, `bt1_col5`, `bt1_col12`, `cmd_iprog` all `BLOCKED (0x0000001E)` |
 | Live `RV32 ↔ XOR` swaps | **3 round-trips (6 / 6 swaps) PASS** (`374.71–382.47 ms` per `1.16 MB` swap via BAR0 batch writes); RV32 prints `"HELLO YPCB RV32 OK\n"` + `0x9B497EAA` (`0.34–0.36 ms`); `pr_ch0_xor_v1` reads `0x9B497EAA` + 8-burst XOR digest; 1 MiB `CH0+CH1` persistence `0` mismatches, `ECC=0/0/0/0`, `LM73 = 41.50–41.75 °C` |
 
+### 3-Kernel Heterogeneous `X1Y2` DPR (`riscv_vex_dpr_v1` → `vec_mac_ch0_dsp48_v1` → `pr_ch0_xor_v1`)
+
+Built with one-command `tools/build_dpr_kernel.py` using the sparse window-only frame pipeline (`--window-only` → `fasm2frames --sparse` → `--window-frames`, verified bit-exact SHA-256 against full-chip `fasm2frames`: `14.64 s` for `pr_ch0_xor_v1`, `59.98 s` for `riscv_vex_dpr_v1`, `112.54 s` total RTL-to-partial for 48-DSP `vec_mac_ch0_dsp48_v1` `seed 2` @ `211.77 MHz`):
+
+| Metric | Measured Result |
+| --- | --- |
+| 3-kernel endurance (`X1Y2`, `2,868` frames) | **10 cycles / 30 / 30 live swaps PASS** (`387.5–400.08 ms`, avg `393.53 ms` via BAR0 batch) |
+| 48-DSP48E1 MAC (`KID=0xD0C00048`) | 512/512 walking-1 clean; 256 bursts (`24,576` MAC ops, 16 KiB `Z`, `DOT_ACC=456192`) bit-exact |
+| Cross-kernel DDR3 handoff (`MAC → XOR`) | `pr_ch0_xor_v1` reads `Z[0x18000]` directly: `XOR_DIGEST=0xFE40FEC0` exact |
+| RV32IM reboot (`KID=0x52563332`) | `"HELLO YPCB RV32 OK\n"` + `0x9B497EAA` on every cycle |
+| DDR3 persistence / ECC / thermals | CH0+CH1 1 MiB `0` mismatches, **`ECC=0/0/0/0`**, **`LM73=41.75–42.0 °C`** |
+
 ## Quick Start
 
 ### 1. Standalone Manifest Composition & RTL Simulation (Zero External IP)

@@ -15,7 +15,7 @@ for k in anchor_v1 vec_mac_512_v1 axi4_shim_demo_v1 stream_xform_256_v1 opentpu_
   python3 "${TOOLS}/compose_soc.py" "${ROOT}/kernels/${k}/kernel.json" --out-dir "${GEN}/${k}"
   python3 -m py_compile "${GEN}/${k}/pre_place_socket_gen.py"
 done
-for k in pr_mve_a pr_mve_b riscv_vex_v1 riscv_vex_dpr_v1 pr_ch0_xor_v1; do
+for k in pr_mve_a pr_mve_b riscv_vex_v1 riscv_vex_dpr_v1 pr_ch0_xor_v1 vec_mac_ch0_dsp48_v1; do
   python3 "${TOOLS}/compose_soc.py" "${ROOT}/kernels/${k}/manifest.json" --out-dir "${GEN}/${k}"
   python3 -m py_compile "${GEN}/${k}/pre_place_socket_gen.py"
 done
@@ -165,6 +165,12 @@ run_sim "
     contract/compute_socket_csr_cdc.v contract/compute_socket_mem_cdc.v contract/compute_socket_axis_cdc.v \
     contract/shell_bfm.v kernels/pr_ch0_xor_v1/compute_kernel_top.v shell_v5/sim/tb_pr_ch0_xor_v1.v
   vvp '${SIM_OUT}/pr_ch0_xor_v1.vvp'
+
+  echo '--- Large-Window DPR 48-DSP48E1 Vector MAC (vec_mac_ch0_dsp48_v1) ---'
+  iverilog -g2012 -Icontract -s tb_vec_mac_ch0_dsp48_v1 -o '${SIM_OUT}/vec_mac_ch0_dsp48_v1.vvp' \
+    contract/compute_socket_csr_cdc.v contract/compute_socket_mem_cdc.v contract/compute_socket_axis_cdc.v \
+    contract/shell_bfm.v kernels/vec_mac_ch0_dsp48_v1/compute_kernel_top.v shell_v5/sim/tb_vec_mac_ch0_dsp48_v1.v
+  vvp '${SIM_OUT}/vec_mac_ch0_dsp48_v1.vvp'
 "
 
 if command -v make >/dev/null 2>&1 && command -v g++ >/dev/null 2>&1; then
